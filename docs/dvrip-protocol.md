@@ -1,6 +1,6 @@
 # Imou IPC-F42FE: verified local DVRIP spotlight command
 
-**Observed on an IPC-F42FE with firmware `2.800.0000000.16.R` (build date 2023-11-17).** The live manual test physically activated white illumination and returned to the original infrared scheme. Other models/firmware builds are not automatically compatible.
+**Only verified camera model: Imou IPC-F42FE**, firmware **`2.800.0000000.16.R`** (build date **2023-11-17**). The live manual test physically activated white illumination and returned to the original infrared scheme; the controller was also tested on this model. **No other Imou model, variant, or firmware version has been tested with this controller.** A compatible DVRIP endpoint or successful RPC response alone is not evidence that spotlight control will work.
 
 The camera exposes a local DVRIP RPC endpoint on TCP port **37777**. The tested implementation used a local Python module `imou_dvrip.py` with the interface `DvripClient(ip, username, password, timeout=5)`, `login()`, `rpc(method, params)` and `close()`. The repository now includes this user-supplied, locally tested `imou_dvrip.py` module and packages it in the Docker image, so no additional module or bind mount is needed. See [acknowledgments](../NOTICE.md) for protocol research credits.
 

@@ -6,7 +6,7 @@
 
 This document records the experimental path that led to `imou_dvrip.py` and the `controller.py` MQTT-to-DVRIP spotlight bridge. It distinguishes direct camera observations from architectural choices and untested portability claims.
 
-Tested device family: three installed Imou cameras described as **IPC-F42FE**. At least one unit returned **`IPC-F42FE`** from `magicBox.getDeviceType`; the reported tested firmware was **`2.800.0000000.16.R`**, build **2023-11-17**. The first successful physical light-override test was performed on one camera; the subsequently deployed controller was tested against Gate. Do not infer that every camera/firmware combination has been physically validated.
+**Controller hardware compatibility status:** Tested **only with Imou IPC-F42FE**. The installed cameras are described as IPC-F42FE and at least one returned **`IPC-F42FE`** from `magicBox.getDeviceType`. The reported tested firmware is **`2.800.0000000.16.R`** (build **2023-11-17**). The first successful physical lighting override was observed on one camera; the subsequently deployed controller and its graceful/crash recovery were tested on Gate. **Other Imou models, IPC-F42FEP/F42FEN variants, Dahua-branded cameras, and other firmware builds have not been validated with this controller.** Similar protocols elsewhere are only a hypothesis for future compatibility tests.
 
 Observed on the tested LAN: TCP **80, 554, 8086, 37777** open; TCP **5000** closed. RTSP was already used by Frigate/go2rtc; DVRIP on TCP **37777** provided the camera's configuration channel. A reachable port is not a promise of API compatibility or a working feature.
 
