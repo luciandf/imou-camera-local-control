@@ -11,7 +11,7 @@
 5. After a sudden termination, the new process attempts saved restorations **before** accepting MQTT commands. If restoration fails, the snapshot stays on disk and the service retries every `retry_seconds` (default: 10 s).
 6. MQTT connection is needed for commands and HA switches, but **timers and DVRIP recovery run locally** and do not require a live MQTT broker.
 
-The Home Assistant diagnostic binary sensor **Restoration pending** (or the retained topic `imou_spotlight/<id>/restore_pending/state`) is `ON` when the controller has unresolved saved restoration data. It is **not** hardware telemetry. During an MQTT outage, HA state may be unavailable or stale. A `setTemporaryConfig` success response does not prove that the LEDs physically changed state.
+The Home Assistant diagnostic binary sensor **Restoration pending** (or the retained topic `imou_spotlight/<id>/restore_pending/state`) is `ON` after a **failed or interrupted** DVRIP operation leaves a saved snapshot requiring recovery. It stays `OFF` during normal timed illumination, even though a snapshot is saved. It is **not** hardware telemetry. During an MQTT outage, HA state may be unavailable or stale. A `setTemporaryConfig` success response does not prove that the LEDs physically changed state.
 
 **No hard real-time fail-safe exists:** if power to the controller fails, the Docker host cannot start, the state volume is lost, or the camera is unreachable, the camera may remain in white-light mode. Restoration only becomes possible when the service and camera are reachable and credentials are valid. Do not promise guaranteed darkness after a power outage.
 

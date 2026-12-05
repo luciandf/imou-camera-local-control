@@ -87,6 +87,7 @@ class SpotlightTests(unittest.TestCase):
         self.ctl.handle_command("imou_spotlight/gate/light/set", "ON", self.now)
         self.tick()
         self.assertTrue(self.cam.light_on)
+        self.assertFalse(self.cam.restore_pending)
         self.assertEqual(self.driver.applied[-1][0][0]["LightingMode"], "WhiteMode")
         self.now += 11
         self.tick()
@@ -151,6 +152,7 @@ class SpotlightTests(unittest.TestCase):
         self.assertIsNotNone(restored.cameras["gate"].original)
         restored.restore_pending()
         self.assertIsNone(restored.cameras["gate"].original)
+        self.assertFalse(restored.cameras["gate"].restore_pending)
         self.assertEqual(FakeDriver.instances["192.168.65.95"].applied[-1][0][0]["LightingMode"], "InfraredMode")
     def test_failed_light_command_does_not_destroy_original(self):
         self.ctl.handle_command("imou_spotlight/gate/light/set", "ON",self.now)
@@ -181,6 +183,7 @@ class SpotlightTests(unittest.TestCase):
             self.tick()
         self.assertTrue(self.cam.light_on)
         self.assertIsNotNone(self.cam.original)
+        self.assertTrue(self.cam.restore_pending)
         saved = json.loads(pathlib.Path(self.cfg["settings"]["state_file"]).read_text())
         self.assertIsNotNone(saved["cameras"]["gate"]["pending_restore"])
         self.assertIn(("imou_spotlight/gate/restore_pending/state", "ON"), self.mqtt.published)
@@ -215,6 +218,7 @@ class SpotlightTests(unittest.TestCase):
             self.tick()
         self.assertFalse(self.cam.light_on)  # physical state is unknown
         self.assertIsNotNone(self.cam.original)
+        self.assertTrue(self.cam.restore_pending)
         self.assertIn(("imou_spotlight/gate/restore_pending/state", "ON"), self.mqtt.published)
         # A fresh process reads the durable snapshot and restores before new commands.
         self.driver.apply = original_apply

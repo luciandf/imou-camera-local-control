@@ -50,7 +50,7 @@ With MQTT discovery enabled, each camera has **two switches** and **one diagnost
 |---|---|
 | `Spotlight (timed)` | Manually activates white illumination for `manual_seconds` (default **60 s**). Switch OFF restores the previous camera lighting scheme. |
 | `Automatic spotlight` | Enables/disables Frigate tracked-person activation for this camera. State persists in `/data/state.json`. |
-| `Restoration pending` (diagnostic) | ON if a saved original lighting snapshot still needs restoration. This is not a physical light sensor. |
+| `Restoration pending` (diagnostic) | ON after an interrupted or failed DVRIP operation leaves a recovery snapshot unresolved; OFF during normal spotlight use. This is not a physical light sensor. |
 
 Home Assistant is optional. Commands may also be sent through MQTT. For example, with your own broker credentials:
 
@@ -88,7 +88,7 @@ Only perform this on a trusted broker: other consumers of `frigate/events` may r
 
 **Important: the controller is recoverable, not guaranteed fail-safe.** Before requesting `WhiteMode`, it atomically saves the original lighting scheme under persistent `/data/state.json`. Normal `SIGTERM` tries to restore; after a crash or network interruption a restarted controller reads that state and retries restoration. `stop_grace_period: 60s` is included in the Docker deployment templates. Timed restoration continues locally during a broker outage while the controller is running.
 
-No software process can restore a camera while the service is powered off or the camera cannot be reached. A lost or corrupted state volume also removes recovery information. The Home Assistant diagnostic `Restoration pending` helps surface unresolved snapshots, but it does not prove the LED's physical state.
+No software process can restore a camera while the service is powered off or the camera cannot be reached. A lost or corrupted state volume also removes recovery information. The Home Assistant problem diagnostic `Restoration pending` becomes ON for **failed/interrupted operations needing recovery**, not during ordinary timed illumination. It does not prove the LED's physical state.
 
 **Follow the detailed, non-destructive-first [recovery testing checklist](docs/recovery-testing.md)** for normal restart, forced kill, offline camera simulation, and MQTT disruption testing. Keep auto-mode OFF while performing these tests.
 

@@ -91,6 +91,7 @@ class Camera:
     auto_enabled: bool = False
     original: dict | None = None
     light_on: bool = False
+    restore_pending: bool = False  # interrupted or failed write/restore, not normal illumination
     manual_until: float = 0
     auto_hold_until: float = 0
     first_on_at: float = 0
@@ -176,6 +177,7 @@ class Controller:
                 to_wire_profiles(original)
                 cam.original = original
                 cam.light_on = True  # must restore before accepting new actions
+                cam.restore_pending = True  # recovered snapshot means interruption
                 cam.first_on_at = self.clock()
         LOG.info("Loaded persisted state from %s", self.state_path)
 
@@ -203,11 +205,11 @@ class Controller:
     def _publish_camera(self, cam: Camera) -> None:
         self._publish(f"{self.prefix}/{cam.key}/light/state", "ON" if cam.light_on else "OFF")
         self._publish(f"{self.prefix}/{cam.key}/auto/state", "ON" if cam.auto_enabled else "OFF")
-        # Diagnostic only: this indicates an unresolved saved restore snapshot,
-        # not direct telemetry from the physical LED.
+        # Diagnostic reports a failed/interrupted operation that still needs
+        # restoration. Normal timed illumination is NOT a fault.
         self._publish(
             f"{self.prefix}/{cam.key}/restore_pending/state",
-            "ON" if cam.original is not None else "OFF",
+            "ON" if cam.restore_pending else "OFF",
         )
 
     def _discovery(self) -> None:
@@ -237,8 +239,7 @@ class Controller:
                     f"homeassistant/switch/imou_spotlight_{cam.key}_{kind}/config",
                     json.dumps(entity),
                 )
-            # Expose failed/unresolved restorations without claiming to sense
-            # whether the LED is physically illuminated.
+            # Expose failed/interrupted restoration; normal ON does not alarm.
             diagnostic = {
                 "name": "Restoration pending",
                 "unique_id": f"imou_spotlight_{cam.key}_restore_pending",
@@ -364,7 +365,8 @@ class Controller:
         # Persist restoration data BEFORE issuing the physical ON command.
         cam.original = original
         self._save_state()
-        self._publish_camera(cam)  # publish pending restore before attempting hardware write
+        cam.restore_pending = False  # a normal active spotlight is not a fault
+        self._publish_camera(cam)
         driver.apply(white_profiles(original))
         cam.light_on = True
         cam.first_on_at = now
@@ -378,6 +380,7 @@ class Controller:
         self.drivers[cam.key].apply(to_wire_profiles(cam.original))
         cam.light_on = False
         cam.original = None
+        cam.restore_pending = False
         self._save_state()
         LOG.info("%s spotlight restored", cam.key)
         self._publish_camera(cam)
@@ -435,6 +438,8 @@ class Controller:
                     self._turn_on(cam, now)
             except Exception as exc:
                 cam.last_command_error = str(exc)
+                if cam.original is not None:
+                    cam.restore_pending = True
                 LOG.exception("DVRIP operation failed for %s", cam.key)
                 cam.retry_after = now + self.retry_seconds
                 self._publish_camera(cam)
