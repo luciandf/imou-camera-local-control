@@ -1,0 +1,26 @@
+# Optional Lovelace manual YAML card.
+# Entity IDs are EXPECTED defaults, not guaranteed; confirm in your HA entity registry.
+type: entities
+title: Imou local spotlights
+show_header_toggle: false
+entities:
+  - entity: switch.imou_gate_spotlight_timed
+    name: Gate - timed manual
+  - entity: switch.imou_gate_automatic_spotlight
+    name: Gate - Frigate automatic
+  - entity: binary_sensor.imou_gate_restoration_pending
+    name: Gate - restoration pending
+  - type: divider
+  - entity: switch.imou_veranda_spotlight_timed
+    name: Veranda - timed manual
+  - entity: switch.imou_veranda_automatic_spotlight
+    name: Veranda - Frigate automatic
+  - entity: binary_sensor.imou_veranda_restoration_pending
+    name: Veranda - restoration pending
+  - type: divider
+  - entity: switch.imou_terasa_spotlight_timed
+    name: Terasa - timed manual
+  - entity: switch.imou_terasa_automatic_spotlight
+    name: Terasa - Frigate automatic
+  - entity: binary_sensor.imou_terasa_restoration_pending
+    name: Terasa - restoration pending

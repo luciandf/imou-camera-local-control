@@ -18,6 +18,10 @@ The bridge works without HA if MQTT is available. It offers per-camera timed man
 
 The working command uses `configManager.setTemporaryConfig` / `LightingScheme` with the **two-dimensional** `table` payload. See [protocol notes](docs/dvrip-protocol.md) for what was physically verified.
 
+**How this was discovered:** [protocol discovery and reproducibility record](docs/discovery-and-reproduction.md) traces LAN probing, DVRIP authentication, read-only discovery, failed but successful-response experiments, the correct lighting payload, and the bridge/recovery design. **Future research:** [offline onboarding and external setup web UI](docs/research-offline-onboarding.md) is a separate, unverified side quest.
+
+**Home Assistant examples:** [sunset/sunrise automatic-mode schedule](ha-night-mode.example.yaml) and [optional dashboard card](ha-dashboard.example.yaml). MQTT entities are created automatically by the bridge.
+
 **Dynamic zones:** `"zones": ["*"]` requires a person to be inside **any current Frigate zone**. The bridge reads live zone memberships from MQTT; edited polygons and added/renamed/removed zones require no bridge restart in this mode. `"zones": []` (default) accepts anywhere in frame, while explicit names select individual zones. See [zone filtering](docs/zones.md).
 
 ## Quick start

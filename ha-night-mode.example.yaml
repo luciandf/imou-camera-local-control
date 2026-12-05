@@ -1,8 +1,13 @@
-# OPTIONAL Home Assistant automation example. Substitute the actual MQTT
-# discovery switch entity IDs from your own Home Assistant instance.
-# Test manually before enabling.
-- alias: "Imou: automatic spotlights only when sun is down"
-  id: imou_spotlights_follow_sun
+# Home Assistant automation (automations.yaml list form).
+# The bridge publishes its own MQTT switches; do NOT create duplicate MQTT entities.
+# IMPORTANT: The Sun integration uses Home Assistant's configured coordinates.
+# Verify they correspond to the cameras' location.
+# Confirm the three entity IDs in Settings -> Devices & services -> MQTT -> Devices.
+# With this enabled, automatic mode follows daylight; manual timed light still works.
+# Night-only automation requires Home Assistant + broker to be reachable at transitions.
+- id: imou_spotlights_follow_sun
+  alias: "Imou: follow sunset/sunrise for automatic spotlights"
+  description: "Night-only Frigate activation via bridge MQTT switches, no fixed hours"
   triggers:
     - trigger: sun
       event: sunset
@@ -10,12 +15,15 @@
       event: sunrise
     - trigger: homeassistant
       event: start
+    - trigger: mqtt
+      topic: imou_spotlight/availability
+      payload: "online"
   actions:
     - choose:
         - conditions:
-            - condition: sun
-              after: sunset
-              before: sunrise
+            - condition: state
+              entity_id: sun.sun
+              state: "below_horizon"
           sequence:
             - action: switch.turn_on
               target:
@@ -30,4 +38,11 @@
               - switch.imou_gate_automatic_spotlight
               - switch.imou_veranda_automatic_spotlight
               - switch.imou_terasa_automatic_spotlight
-  mode: single
+  mode: restart
+
+# NOTE: If editing a *single* automation through HA's UI YAML editor, remove
+# the first "- " and unindent all other lines by two spaces.
+# To keep automatic lighting disabled during testing, turn OFF this automation,
+# then turn OFF each per-camera Automatic spotlight switch manually.
+# A brief HA/broker outage at sunrise may leave the last stored auto state on
+# until connectivity returns; no autonomous night gating exists in controller.py.
