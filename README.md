@@ -18,6 +18,8 @@ The bridge works without HA if MQTT is available. It offers per-camera timed man
 
 The working command uses `configManager.setTemporaryConfig` / `LightingScheme` with the **two-dimensional** `table` payload. See [protocol notes](docs/dvrip-protocol.md) for what was physically verified.
 
+**Dynamic zones:** `"zones": ["*"]` requires a person to be inside **any current Frigate zone**. The bridge reads live zone memberships from MQTT; edited polygons and added/renamed/removed zones require no bridge restart in this mode. `"zones": []` (default) accepts anywhere in frame, while explicit names select individual zones. See [zone filtering](docs/zones.md).
+
 ## Quick start
 
 1. Prepare a Docker host that reaches Frigate's MQTT broker and the camera's local TCP **37777**.
@@ -65,7 +67,7 @@ Use non-retained commands. The controller ignores retained activation messages t
 
 The controller subscribes to [`frigate/events`](https://docs.frigate.video/integrations/mqtt/), checks `after.camera`, `after.label == "person"`, tracked-object IDs and optional `after.current_zones`. When the last eligible person leaves, the controller waits `off_delay_seconds` (default **60 s**) before restoring the original scheme. A new qualifying object can keep the light on; `max_on_seconds` (default **300 s**) limits any single continuous activation while the controller runs. Stale tracked IDs are retired after `stale_event_seconds` (default **300 s**).
 
-The bridge does **not** implement its own sunrise/sunset logic. A sample HA automation for enabling auto switches at night is in [`ha-night-mode.example.yaml`](ha-night-mode.example.yaml). **Important:** an HA outage at sunrise could leave an auto-mode switch enabled until HA reconnects; night-only operation via HA is advisory, not a local safety guarantee. Set zone restrictions if you need to avoid illuminating public areas.
+The bridge does **not** implement its own sunrise/sunset logic. A future autonomous mode could use astronomical solar elevation calculated from configured camera coordinates, without hardcoded clock times; see [night-mode design](docs/night-mode-design.md). A sample HA automation for enabling auto switches at night is in [`ha-night-mode.example.yaml`](ha-night-mode.example.yaml). **Important:** an HA outage at sunrise could leave an auto-mode switch enabled until HA reconnects; night-only operation via HA is advisory, not a local safety guarantee. Set zone restrictions if you need to avoid illuminating public areas.
 
 ### Test without a person
 
@@ -97,7 +99,7 @@ No software process can restore a camera while the service is powered off or the
 python -m unittest discover -s tests -v
 ```
 
-The **12 offline unit tests** cover payload structure, manual and automatic timing, zones, maximum activation, snapshot persistence, restart recovery, restoration retries when a camera is unavailable, MQTT-disconnect timeout behavior, and diagnostic discovery. They mock DVRIP and MQTT; they **do not** validate actual container signals, physical LED state after a power failure, or reconnect behavior on real cameras.
+The **18 offline unit tests** cover payload structure, manual and automatic timing, zones, maximum activation, snapshot persistence, restart recovery, restoration retries when a camera is unavailable, MQTT-disconnect timeout behavior, and diagnostic discovery. They mock DVRIP and MQTT; they **do not** validate actual container signals, physical LED state after a power failure, or reconnect behavior on real cameras.
 
 ## GitHub Actions and Portainer Git deployment
 

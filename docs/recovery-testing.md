@@ -57,7 +57,7 @@ A forced kill must **never** be performed on Frigate or the shared MQTT broker f
 
 ## Test C — camera unavailable during restoration (offline test first)
 
-The included unit test `test_restore_failure_preserves_snapshot_and_retries` simulates an unreachable camera during the OFF command, verifies that `pending_restore` is still stored, then restores connectivity and confirms the snapshot is cleared **only after** a successful restore.
+The unit tests `test_restore_failure_preserves_snapshot_and_retries` and `test_restart_camera_offline_preserves_snapshot_until_recovered` simulate an unreachable camera during OFF and startup recovery. They verify that `pending_restore` is not erased and that the controller retries after connectivity returns. `test_camera_offline_during_activation_retries_after_reconnect` verifies that an unreachable camera during ON is retried while its manual request remains valid.
 
 A real Wi-Fi-disconnection test is optional and should be done only with reliable physical access or an independent recovery route. **Do not disconnect a remotely accessible camera just to test this.** If a camera goes offline naturally, look for `DVRIP operation failed` and `Restoration pending: ON`; when it returns, look for `spotlight restored`.
 

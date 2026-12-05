@@ -135,9 +135,16 @@ class Controller:
                 raise ValueError(f"Duplicate camera ID {key}")
             if "/" in key or not key or " " in key:
                 raise ValueError(f"Invalid camera ID {key!r}")
+            zone_names = entry.get("zones", [])
+            if not isinstance(zone_names, list) or not all(
+                isinstance(zone, str) and zone for zone in zone_names
+            ):
+                raise ValueError(f"{key}: zones must be a list of non-empty strings")
+            if "*" in zone_names and len(zone_names) != 1:
+                raise ValueError(f"{key}: wildcard zone '*' must be used alone")
             camera = Camera(
                 key=key, ip=entry["ip"], frigate_id=entry["frigate_camera"],
-                zones=set(entry.get("zones", [])),
+                zones=set(zone_names),
                 auto_enabled=as_bool(entry.get("auto_enabled", False)),
             )
             self.cameras[key] = camera
@@ -311,8 +318,19 @@ class Controller:
                 cam.active_ids.pop(event_id, None)
                 cam.suppressed_ids.discard(event_id)
             else:
-                zones = set(state.get("current_zones") or [])
-                relevant = (not cam.zones or bool(cam.zones & zones))
+                reported_zones = state.get("current_zones") or []
+                # Frigate publishes a fresh current_zones list on tracking
+                # updates, including zone entry/exit. Never cache polygons or
+                # assume an unexpected value means a nonempty zone.
+                if not isinstance(reported_zones, list) or not all(
+                    isinstance(zone, str) and bool(zone) for zone in reported_zones
+                ):
+                    LOG.warning("Ignoring invalid current_zones for %s", key)
+                    return
+                zones = set(reported_zones)
+                relevant = (not cam.zones or (
+                    cam.zones == {"*"} and bool(zones)
+                ) or bool(cam.zones & zones))
                 if cam.auto_enabled and not state.get("false_positive", False) and relevant:
                     cam.active_ids[event_id] = now
                 else:
