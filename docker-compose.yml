@@ -1,0 +1,25 @@
+services:
+  imou-spotlight:
+    build: .
+    container_name: imou-spotlight
+    restart: unless-stopped
+    # Multiple camera restorations may require network timeouts on shutdown.
+    stop_grace_period: 60s
+    init: true
+    env_file: .env
+    environment:
+      CONFIG_PATH: /app/config.json
+      LOG_LEVEL: INFO
+    volumes:
+      - ./config.json:/app/config.json:ro
+      # Use the EXACT camera client module already verified in your local test.
+      - ./imou_dvrip.py:/app/imou_dvrip.py:ro
+      - ./data:/data
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=8m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    # No inbound ports. Access to MQTT broker and camera TCP/37777 only.

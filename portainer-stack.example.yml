@@ -1,0 +1,30 @@
+# Portainer > Stacks > Add stack > Web editor
+# Build the image locally on the SAME Docker engine before deployment:
+#   docker build -t imou-spotlight:0.1 .
+# Update bind-mount paths to match the chosen host directory.
+services:
+  imou-spotlight:
+    image: imou-spotlight:0.1
+    pull_policy: never
+    container_name: imou-spotlight
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 60s
+    environment:
+      CONFIG_PATH: /app/config.json
+      LOG_LEVEL: INFO
+      MQTT_USERNAME: ${MQTT_USERNAME}
+      MQTT_PASSWORD: ${MQTT_PASSWORD}
+      CAMERA_PASSWORD: ${CAMERA_PASSWORD}
+    volumes:
+      - /opt/imou-frigate-spotlight/config.json:/app/config.json:ro
+      - /opt/imou-frigate-spotlight/imou_dvrip.py:/app/imou_dvrip.py:ro
+      - /opt/imou-frigate-spotlight/data:/data
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=8m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    # No published ports required; outgoing MQTT and camera DVRIP only.

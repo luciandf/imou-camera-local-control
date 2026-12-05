@@ -1,0 +1,41 @@
+{
+  "mqtt": {
+    "host": "MQTT_BROKER_IP",
+    "port": 1883,
+    "frigate_events_topic": "frigate/events",
+    "topic_prefix": "imou_spotlight"
+  },
+  "settings": {
+    "home_assistant_discovery": true,
+    "manual_seconds": 60,
+    "off_delay_seconds": 60,
+    "max_on_seconds": 300,
+    "stale_event_seconds": 300,
+    "retry_seconds": 10,
+    "tick_seconds": 0.5,
+    "state_file": "/data/state.json"
+  },
+  "cameras": [
+    {
+      "id": "gate",
+      "ip": "192.168.1.101",
+      "frigate_camera": "front_gate",
+      "zones": [],
+      "auto_enabled": false
+    },
+    {
+      "id": "veranda",
+      "ip": "192.168.1.102",
+      "frigate_camera": "front_veranda",
+      "zones": [],
+      "auto_enabled": false
+    },
+    {
+      "id": "terrace",
+      "ip": "192.168.1.103",
+      "frigate_camera": "back_terrace",
+      "zones": [],
+      "auto_enabled": false
+    }
+  ]
+}

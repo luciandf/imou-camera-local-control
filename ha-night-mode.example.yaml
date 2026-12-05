@@ -1,0 +1,33 @@
+# OPTIONAL Home Assistant automation example. Substitute the actual MQTT
+# discovery switch entity IDs from your own Home Assistant instance.
+# Test manually before enabling.
+- alias: "Imou: automatic spotlights only when sun is down"
+  id: imou_spotlights_follow_sun
+  triggers:
+    - trigger: sun
+      event: sunset
+    - trigger: sun
+      event: sunrise
+    - trigger: homeassistant
+      event: start
+  actions:
+    - choose:
+        - conditions:
+            - condition: sun
+              after: sunset
+              before: sunrise
+          sequence:
+            - action: switch.turn_on
+              target:
+                entity_id:
+                  - switch.imou_gate_automatic_spotlight
+                  - switch.imou_veranda_automatic_spotlight
+                  - switch.imou_terasa_automatic_spotlight
+      default:
+        - action: switch.turn_off
+          target:
+            entity_id:
+              - switch.imou_gate_automatic_spotlight
+              - switch.imou_veranda_automatic_spotlight
+              - switch.imou_terasa_automatic_spotlight
+  mode: single

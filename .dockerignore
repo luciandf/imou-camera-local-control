@@ -1,0 +1,7 @@
+.env
+config.json
+imou_dvrip.py
+data/
+__pycache__/
+.pytest_cache/
+.git/

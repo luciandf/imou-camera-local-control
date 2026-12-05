@@ -1,0 +1,500 @@
+#!/usr/bin/env python3
+"""Frigate MQTT -> Imou DVRIP spotlight bridge.
+
+The included DVRIP module is deliberately NOT reimplemented: mount the exact
+imou_dvrip.py that was verified to work with the user's IPC-F42FE cameras.
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+import logging
+import os
+import queue
+import signal
+import sys
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import paho.mqtt.client as mqtt
+from imou_dvrip import DvripClient
+
+LOG = logging.getLogger("imou-spotlight")
+
+
+def as_bool(value: Any) -> bool:
+    if not isinstance(value, bool):
+        raise ValueError(f"Expected a Boolean, got {value!r}")
+    return value
+
+
+def to_wire_profiles(config: dict) -> list[list[dict]]:
+    """The tested setTemporaryConfig expects [[profile0, profile1, ...]]."""
+    profiles = config.get("table")
+    if not isinstance(profiles, list) or not profiles:
+        raise ValueError("LightingScheme is missing its profile table")
+    if not all(isinstance(p, dict) and "LightingMode" in p for p in profiles):
+        raise ValueError("Unexpected LightingScheme profile structure")
+    return [copy.deepcopy(profiles)]
+
+
+def white_profiles(config: dict) -> list[list[dict]]:
+    wire = to_wire_profiles(config)
+    for profile in wire[0]:
+        profile["LightingMode"] = "WhiteMode"
+    return wire
+
+
+class DvripSpotlight:
+    def __init__(self, ip: str, user: str, password: str, timeout: int = 5):
+        self.ip, self.user, self.password, self.timeout = ip, user, password, timeout
+
+    def _client(self):
+        return DvripClient(self.ip, self.user, self.password, timeout=self.timeout)
+
+    def read_original(self) -> dict:
+        client = self._client()
+        try:
+            client.login()
+            response = client.rpc("configManager.getConfig", {"name": "LightingScheme"})
+            if response.get("result") is not True:
+                raise RuntimeError(f"LightingScheme getConfig failed: {response}")
+            table = response["params"]["table"]
+            to_wire_profiles(table)  # validate before persisting
+            return table
+        finally:
+            client.close()
+
+    def apply(self, wire_profiles: list[list[dict]]) -> None:
+        client = self._client()
+        try:
+            client.login()
+            response = client.rpc(
+                "configManager.setTemporaryConfig",
+                {"name": "LightingScheme", "table": wire_profiles},
+            )
+            if response.get("result") is not True:
+                raise RuntimeError(f"LightingScheme setTemporaryConfig failed: {response}")
+        finally:
+            client.close()
+
+
+@dataclass
+class Camera:
+    key: str
+    ip: str
+    frigate_id: str
+    zones: set[str]
+    auto_enabled: bool = False
+    original: dict | None = None
+    light_on: bool = False
+    manual_until: float = 0
+    auto_hold_until: float = 0
+    first_on_at: float = 0
+    active_ids: dict[str, float] = field(default_factory=dict)
+    suppressed_ids: set[str] = field(default_factory=set)
+    retry_after: float = 0
+    last_command_error: str = ""
+
+
+class Controller:
+    def __init__(self, config: dict, *, driver_factory=DvripSpotlight, mqtt_client=None, clock=time.monotonic):
+        self.cfg = config
+        self.clock = clock
+        self.stop_requested = False
+        self.events: queue.Queue[tuple[str, str, bool]] = queue.Queue()
+        self.state_path = Path(config["settings"].get("state_file", "/data/state.json"))
+        self.prefix = config["mqtt"].get("topic_prefix", "imou_spotlight").rstrip("/")
+        self.frigate_topic = config["mqtt"].get("frigate_events_topic", "frigate/events")
+        self.mqtt_cfg = config["mqtt"]
+        s = config["settings"]
+        self.manual_seconds = float(s.get("manual_seconds", 60))
+        self.off_delay = float(s.get("off_delay_seconds", 60))
+        self.max_on = float(s.get("max_on_seconds", 300))
+        self.stale_after = float(s.get("stale_event_seconds", 300))
+        self.retry_seconds = float(s.get("retry_seconds", 10))
+        self.tick_seconds = float(s.get("tick_seconds", 0.5))
+        for k in ("manual_seconds", "off_delay_seconds", "max_on_seconds", "stale_event_seconds", "retry_seconds", "tick_seconds"):
+            if float(s.get(k, 1)) <= 0:
+                raise ValueError(f"{k} must be positive")
+        if self.manual_seconds > self.max_on:
+            raise ValueError("manual_seconds must be <= max_on_seconds")
+
+        self.cameras: dict[str, Camera] = {}
+        self.drivers = {}
+        password = os.environ.get("CAMERA_PASSWORD", "")
+        if not password:
+            raise ValueError("CAMERA_PASSWORD must be set")
+        for entry in config["cameras"]:
+            key = entry["id"]
+            if key in self.cameras:
+                raise ValueError(f"Duplicate camera ID {key}")
+            if "/" in key or not key or " " in key:
+                raise ValueError(f"Invalid camera ID {key!r}")
+            camera = Camera(
+                key=key, ip=entry["ip"], frigate_id=entry["frigate_camera"],
+                zones=set(entry.get("zones", [])),
+                auto_enabled=as_bool(entry.get("auto_enabled", False)),
+            )
+            self.cameras[key] = camera
+            self.drivers[key] = driver_factory(
+                camera.ip, entry.get("username", "admin"), password,
+                timeout=int(entry.get("timeout", 5)),
+            )
+        self.frigate_to_key = {c.frigate_id: c.key for c in self.cameras.values()}
+        if len(self.frigate_to_key) != len(self.cameras):
+            raise ValueError("Each Frigate camera ID must map to exactly one physical camera")
+
+        self._load_state()
+        self.mqtt = mqtt_client or mqtt.Client(
+            callback_api_version=mqtt.CallbackAPIVersion.VERSION2,
+            client_id="imou-frigate-spotlight",
+            clean_session=True,
+        )
+        username = os.environ.get("MQTT_USERNAME", "")
+        if username:
+            self.mqtt.username_pw_set(username, os.environ.get("MQTT_PASSWORD", ""))
+        self.mqtt.will_set(f"{self.prefix}/availability", "offline", qos=1, retain=True)
+        self.mqtt.on_connect = self._on_connect
+        self.mqtt.on_message = self._on_message
+        self.mqtt.on_disconnect = self._on_disconnect
+
+    def _load_state(self) -> None:
+        if not self.state_path.exists():
+            return
+        raw = json.loads(self.state_path.read_text())
+        for key, entry in raw.get("cameras", {}).items():
+            if key not in self.cameras:
+                continue
+            cam = self.cameras[key]
+            cam.auto_enabled = bool(entry.get("auto_enabled", cam.auto_enabled))
+            original = entry.get("pending_restore")
+            if original is not None:
+                to_wire_profiles(original)
+                cam.original = original
+                cam.light_on = True  # must restore before accepting new actions
+                cam.first_on_at = self.clock()
+        LOG.info("Loaded persisted state from %s", self.state_path)
+
+    def _save_state(self) -> None:
+        self.state_path.parent.mkdir(parents=True, exist_ok=True)
+        data = {
+            "cameras": {
+                k: {
+                    "auto_enabled": c.auto_enabled,
+                    "pending_restore": c.original,
+                }
+                for k, c in self.cameras.items()
+            }
+        }
+        temp = self.state_path.with_suffix(".tmp")
+        with temp.open("w") as f:
+            json.dump(data, f, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(temp, self.state_path)
+
+    def _publish(self, topic: str, value: str, *, retain=True) -> None:
+        self.mqtt.publish(topic, value, qos=1, retain=retain)
+
+    def _publish_camera(self, cam: Camera) -> None:
+        self._publish(f"{self.prefix}/{cam.key}/light/state", "ON" if cam.light_on else "OFF")
+        self._publish(f"{self.prefix}/{cam.key}/auto/state", "ON" if cam.auto_enabled else "OFF")
+        # Diagnostic only: this indicates an unresolved saved restore snapshot,
+        # not direct telemetry from the physical LED.
+        self._publish(
+            f"{self.prefix}/{cam.key}/restore_pending/state",
+            "ON" if cam.original is not None else "OFF",
+        )
+
+    def _discovery(self) -> None:
+        if not self.cfg["settings"].get("home_assistant_discovery", True):
+            return
+        for cam in self.cameras.values():
+            device = {
+                "identifiers": [f"imou-frigate-spotlight-{cam.key}"],
+                "name": f"Imou {cam.key.capitalize()}",
+                "manufacturer": "Imou",
+                "model": "IPC-F42FE (local DVRIP bridge)",
+            }
+            for kind, name, icon in (
+                ("light", "Spotlight (timed)", "mdi:spotlight-beam"),
+                ("auto", "Automatic spotlight", "mdi:motion-sensor"),
+            ):
+                entity = {
+                    "name": name,
+                    "unique_id": f"imou_spotlight_{cam.key}_{kind}",
+                    "command_topic": f"{self.prefix}/{cam.key}/{kind}/set",
+                    "state_topic": f"{self.prefix}/{cam.key}/{kind}/state",
+                    "availability_topic": f"{self.prefix}/availability",
+                    "payload_on": "ON", "payload_off": "OFF",
+                    "icon": icon, "device": device,
+                }
+                self._publish(
+                    f"homeassistant/switch/imou_spotlight_{cam.key}_{kind}/config",
+                    json.dumps(entity),
+                )
+            # Expose failed/unresolved restorations without claiming to sense
+            # whether the LED is physically illuminated.
+            diagnostic = {
+                "name": "Restoration pending",
+                "unique_id": f"imou_spotlight_{cam.key}_restore_pending",
+                "state_topic": f"{self.prefix}/{cam.key}/restore_pending/state",
+                "availability_topic": f"{self.prefix}/availability",
+                "payload_on": "ON", "payload_off": "OFF",
+                "device_class": "problem",
+                "entity_category": "diagnostic",
+                "device": device,
+            }
+            self._publish(
+                f"homeassistant/binary_sensor/imou_spotlight_{cam.key}_restore_pending/config",
+                json.dumps(diagnostic),
+            )
+
+    def _on_connect(self, client, userdata, flags, reason_code, properties) -> None:
+        if reason_code != 0:
+            LOG.error("MQTT connect failed: %s", reason_code)
+            return
+        LOG.info("Connected to MQTT")
+        self.mqtt.subscribe(self.frigate_topic, qos=1)
+        self.mqtt.subscribe(f"{self.prefix}/+/+/set", qos=1)
+        self.mqtt.subscribe("homeassistant/status", qos=1)
+        self._publish(f"{self.prefix}/availability", "online")
+        self._discovery()
+        for cam in self.cameras.values():
+            self._publish_camera(cam)
+
+    def _on_disconnect(self, client, userdata, disconnect_flags, reason_code, properties) -> None:
+        LOG.warning("MQTT disconnected: %s", reason_code)
+
+    def _on_message(self, client, userdata, message) -> None:
+        # Never execute network DVRIP calls in the MQTT callback thread.
+        try:
+            value = message.payload.decode("utf-8")
+            if message.topic == "homeassistant/status":
+                if value == "online":
+                    self.events.put(("discovery", "", False))
+                return
+            if message.topic == self.frigate_topic:
+                if not message.retain:  # no stale activations from retained events
+                    self.events.put(("frigate", value, False))
+                return
+            if message.retain:
+                return  # never replay stale manual ON commands
+            self.events.put((message.topic, value, False))
+        except UnicodeDecodeError:
+            LOG.warning("Ignoring invalid MQTT UTF-8 payload")
+
+    def handle_event(self, payload: str, now: float | None = None) -> None:
+        now = self.clock() if now is None else now
+        try:
+            ev = json.loads(payload)
+            state = ev.get("after")
+            if not isinstance(state, dict):
+                return
+            key = self.frigate_to_key.get(state.get("camera"))
+            if key is None or state.get("label") != "person":
+                return
+            cam = self.cameras[key]
+            event_id = state.get("id")
+            if not isinstance(event_id, str) or not event_id:
+                return
+            ended = ev.get("type") == "end" or state.get("end_time") is not None
+            old_eligible = any(
+                eid not in cam.suppressed_ids for eid in cam.active_ids
+            )
+            if ended:
+                cam.active_ids.pop(event_id, None)
+                cam.suppressed_ids.discard(event_id)
+            else:
+                zones = set(state.get("current_zones") or [])
+                relevant = (not cam.zones or bool(cam.zones & zones))
+                if cam.auto_enabled and not state.get("false_positive", False) and relevant:
+                    cam.active_ids[event_id] = now
+                else:
+                    cam.active_ids.pop(event_id, None)
+            new_eligible = any(
+                eid not in cam.suppressed_ids for eid in cam.active_ids
+            )
+            if old_eligible and not new_eligible:
+                cam.auto_hold_until = now + self.off_delay
+            elif new_eligible:
+                cam.auto_hold_until = 0
+        except (ValueError, TypeError) as exc:
+            LOG.warning("Ignoring malformed Frigate event: %s", exc)
+
+    def handle_command(self, topic: str, payload: str, now: float | None = None) -> None:
+        now = self.clock() if now is None else now
+        pieces = topic.split("/")
+        if len(pieces) != len(self.prefix.split("/")) + 3:
+            return
+        base = self.prefix.split("/")
+        if pieces[:len(base)] != base or pieces[-1] != "set":
+            return
+        key, kind = pieces[-3], pieces[-2]
+        if key not in self.cameras or kind not in {"auto", "light"} or payload not in {"ON", "OFF"}:
+            return
+        cam = self.cameras[key]
+        if kind == "auto":
+            cam.auto_enabled = payload == "ON"
+            if not cam.auto_enabled:
+                cam.active_ids.clear()
+                cam.suppressed_ids.clear()
+                cam.auto_hold_until = 0
+            self._save_state()
+            self._publish_camera(cam)
+            LOG.info("%s automatic control %s", key, payload)
+        elif payload == "ON":
+            cam.manual_until = now + self.manual_seconds
+            LOG.info("%s manual ON for %ss", key, self.manual_seconds)
+        else:
+            cam.manual_until = 0
+            cam.auto_hold_until = 0
+            # OFF overrides tracked objects already in progress, but a newly
+            # tracked person can still trigger automatic mode.
+            cam.suppressed_ids.update(cam.active_ids)
+            LOG.info("%s manual OFF", key)
+
+    def _turn_on(self, cam: Camera, now: float) -> None:
+        driver = self.drivers[cam.key]
+        original = driver.read_original()
+        # Persist restoration data BEFORE issuing the physical ON command.
+        cam.original = original
+        self._save_state()
+        self._publish_camera(cam)  # publish pending restore before attempting hardware write
+        driver.apply(white_profiles(original))
+        cam.light_on = True
+        cam.first_on_at = now
+        LOG.info("%s spotlight ON", cam.key)
+        self._publish_camera(cam)
+
+    def _turn_off(self, cam: Camera) -> None:
+        if cam.original is None:
+            LOG.error("%s has no saved original configuration; cannot safely restore", cam.key)
+            return
+        self.drivers[cam.key].apply(to_wire_profiles(cam.original))
+        cam.light_on = False
+        cam.original = None
+        self._save_state()
+        LOG.info("%s spotlight restored", cam.key)
+        self._publish_camera(cam)
+
+    def restore_pending(self) -> None:
+        """Restore snapshots left by an interrupted controller run."""
+        for cam in self.cameras.values():
+            if cam.original is None:
+                continue
+            LOG.warning("Recovering pending spotlight state: %s", cam.key)
+            try:
+                self._turn_off(cam)
+            except Exception:
+                LOG.exception("Unable to restore %s; will retry", cam.key)
+                cam.retry_after = self.clock() + self.retry_seconds
+
+    def tick(self, now: float | None = None) -> None:
+        now = self.clock() if now is None else now
+        for cam in self.cameras.values():
+            # No object update is guaranteed for a stationary person; stale
+            # event cutoff and max_on are both defensive safety limits.
+            for event_id, updated_at in list(cam.active_ids.items()):
+                if now - updated_at >= self.stale_after:
+                    cam.active_ids.pop(event_id, None)
+                    # A stale ID must not re-arm on a delayed update.
+                    # Wait for its end event; a new track gets a new ID.
+                    cam.suppressed_ids.add(event_id)
+                    if not cam.active_ids:
+                        cam.auto_hold_until = now + self.off_delay
+
+            auto_present = cam.auto_enabled and any(
+                event_id not in cam.suppressed_ids for event_id in cam.active_ids
+            )
+            wants_on = bool(now < cam.manual_until or auto_present or (
+                cam.auto_enabled and now < cam.auto_hold_until
+            ))
+
+            if cam.light_on and cam.first_on_at and now - cam.first_on_at >= self.max_on:
+                cam.manual_until = 0
+                cam.auto_hold_until = 0
+                cam.suppressed_ids.update(cam.active_ids)
+                wants_on = False
+                LOG.warning("%s max-on timeout reached; forcing restore", cam.key)
+
+            if now < cam.retry_after:
+                continue
+            try:
+                if cam.original is not None and not cam.light_on:
+                    # A previous ON command may have failed after changing
+                    # hardware; restore first, then retry ON next tick.
+                    self._turn_off(cam)
+                elif cam.light_on and not wants_on:
+                    self._turn_off(cam)
+                elif not cam.light_on and wants_on:
+                    self._turn_on(cam, now)
+            except Exception as exc:
+                cam.last_command_error = str(exc)
+                LOG.exception("DVRIP operation failed for %s", cam.key)
+                cam.retry_after = now + self.retry_seconds
+                self._publish_camera(cam)
+
+    def run(self) -> None:
+        def stop(signum, frame):
+            LOG.info("Received signal %s", signum)
+            self.stop_requested = True
+
+        signal.signal(signal.SIGTERM, stop)
+        signal.signal(signal.SIGINT, stop)
+        self.restore_pending()
+        host = self.mqtt_cfg["host"]
+        if not host or host == "MQTT_BROKER_IP":
+            raise ValueError("Set the real MQTT broker address in config.json")
+        self.mqtt.connect_async(host, int(self.mqtt_cfg.get("port", 1883)), keepalive=60)
+        self.mqtt.loop_start()
+        LOG.info("Started; automatic mode initially follows configured/persisted settings")
+        try:
+            while not self.stop_requested:
+                try:
+                    action, value, _ = self.events.get(timeout=self.tick_seconds)
+                    if action == "frigate":
+                        self.handle_event(value)
+                    elif action == "discovery":
+                        self._discovery()
+                        for cam in self.cameras.values():
+                            self._publish_camera(cam)
+                    else:
+                        self.handle_command(action, value)
+                except queue.Empty:
+                    pass
+                self.tick()
+        finally:
+            for cam in self.cameras.values():
+                # Also handle a partially failed ON request: the snapshot may
+                # exist even though light_on was never set to True.
+                if cam.original is not None:
+                    try:
+                        self._turn_off(cam)
+                    except Exception:
+                        LOG.exception("Shutdown: cannot restore %s; state remains on disk", cam.key)
+            self._publish(f"{self.prefix}/availability", "offline")
+            self.mqtt.disconnect()
+            self.mqtt.loop_stop()
+
+
+def main():
+    logging.basicConfig(
+        level=os.environ.get("LOG_LEVEL", "INFO"),
+        format="%(asctime)s %(levelname)-7s %(name)s: %(message)s",
+    )
+    with open(os.environ.get("CONFIG_PATH", "/app/config.json"), encoding="utf-8") as f:
+        config = json.load(f)
+    Controller(config).run()
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (ValueError, KeyError) as exc:
+        LOG.critical("Configuration error: %s", exc)
+        sys.exit(2)
