@@ -108,6 +108,60 @@ class SpotlightTests(unittest.TestCase):
         self.now += 2
         self.tick()
         self.assertFalse(self.cam.light_on)
+    def test_any_zone_follows_new_and_renamed_frigate_zones(self):
+        """The wildcard uses live current_zones, never a cached zone list."""
+        self.cam.zones = {"*"}
+        self.ctl.handle_command("imou_spotlight/gate/auto/set", "ON", self.now)
+        self.ctl.handle_event(self.event("new", "p1", "old_zone"), self.now)
+        self.tick()
+        self.assertTrue(self.cam.light_on)
+        self.ctl.handle_event(self.event("update", "p1", "renamed_zone"), self.now)
+        self.tick()
+        self.assertTrue(self.cam.light_on)
+        self.ctl.handle_event(self.event("end", "p1"), self.now)
+        self.now += 4
+        self.tick()
+        self.assertFalse(self.cam.light_on)
+        self.ctl.handle_event(self.event("new", "p2", "newly_added_zone"), self.now)
+        self.tick()
+        self.assertTrue(self.cam.light_on)
+
+    def test_any_zone_requires_a_current_zone_and_respects_exit_delay(self):
+        self.cam.zones = {"*"}
+        self.ctl.handle_command("imou_spotlight/gate/auto/set", "ON", self.now)
+        self.ctl.handle_event(self.event("new", "p1", ""), self.now)
+        self.tick()
+        self.assertFalse(self.cam.light_on)
+        self.ctl.handle_event(self.event("update", "p1", "walkway"), self.now)
+        self.tick()
+        self.assertTrue(self.cam.light_on)
+        exit_event = json.loads(self.event("update", "p1", "walkway"))
+        exit_event["after"]["current_zones"] = []
+        self.ctl.handle_event(json.dumps(exit_event), self.now)
+        self.now += 2
+        self.tick()
+        self.assertTrue(self.cam.light_on)
+        self.now += 2
+        self.tick()
+        self.assertFalse(self.cam.light_on)
+
+    def test_any_zone_ignores_invalid_frigate_zone_payload(self):
+        self.cam.zones = {"*"}
+        self.ctl.handle_command("imou_spotlight/gate/auto/set", "ON", self.now)
+        payload = json.loads(self.event("new", "p1"))
+        payload["after"]["current_zones"] = "not-a-list"
+        with self.assertLogs("imou-spotlight", level="WARNING"):
+            self.ctl.handle_event(json.dumps(payload), self.now)
+        self.tick()
+        self.assertFalse(self.cam.light_on)
+
+    def test_wildcard_zone_config_must_be_unambiguous(self):
+        self.cfg["cameras"][0]["zones"] = ["*", "porch"]
+        with patch.dict(os.environ, {"CAMERA_PASSWORD": "test"}):
+            with self.assertRaisesRegex(ValueError, "wildcard zone"):
+                module.Controller(self.cfg, driver_factory=FakeDriver,
+                                  mqtt_client=FakeMQTT(), clock=lambda: self.now)
+
     def test_manual_off_overrides_current_track(self):
         self.ctl.handle_command("imou_spotlight/gate/auto/set", "ON",self.now)
         self.ctl.handle_event(self.event("new","p1"),self.now)
@@ -228,6 +282,54 @@ class SpotlightTests(unittest.TestCase):
         restarted.restore_pending()
         self.assertIsNone(restarted.cameras["gate"].original)
         self.assertEqual(FakeDriver.instances["192.168.65.95"].applied[-1][0][0]["LightingMode"], "InfraredMode")
+
+    def test_camera_offline_during_activation_retries_after_reconnect(self):
+        """Connection failure during ON does not corrupt state or block retries."""
+        self.ctl.handle_command("imou_spotlight/gate/light/set", "ON", self.now)
+        original_read = self.driver.read_original
+        count = [0]
+        def offline_read():
+            count[0] += 1
+            raise ConnectionError("camera offline")
+        self.driver.read_original = offline_read
+        with self.assertLogs("imou-spotlight", level="ERROR"):
+            self.tick()
+        self.assertEqual(count[0], 1)
+        self.assertIsNone(self.cam.original)
+        self.assertFalse(self.cam.light_on)
+        self.now += 0.5
+        self.tick()
+        self.assertEqual(count[0], 1)  # backoff enforced
+        self.driver.read_original = original_read
+        self.now += 1
+        self.tick()
+        self.assertTrue(self.cam.light_on)
+        self.assertIsNotNone(self.cam.original)
+
+    def test_restart_camera_offline_preserves_snapshot_until_recovered(self):
+        """Failed startup recovery retains persisted data for later retry."""
+        self.ctl.handle_command("imou_spotlight/gate/light/set", "ON", self.now)
+        self.tick()
+        with patch.dict(os.environ, {"CAMERA_PASSWORD": "test"}):
+            restarted = module.Controller(self.cfg, driver_factory=FakeDriver,
+                                          mqtt_client=FakeMQTT(), clock=lambda: self.now)
+        driver = FakeDriver.instances["192.168.65.95"]
+        apply = driver.apply
+        def offline_apply(wire):
+            raise ConnectionError("camera offline during restart")
+        driver.apply = offline_apply
+        with self.assertLogs("imou-spotlight", level="ERROR"):
+            restarted.restore_pending()
+        self.assertIsNotNone(restarted.cameras["gate"].original)
+        snapshot = json.loads(pathlib.Path(self.cfg["settings"]["state_file"]).read_text())
+        self.assertIsNotNone(snapshot["cameras"]["gate"]["pending_restore"])
+        driver.apply = apply
+        self.now += 2
+        restarted.tick(self.now)
+        self.assertIsNone(restarted.cameras["gate"].original)
+        snapshot = json.loads(pathlib.Path(self.cfg["settings"]["state_file"]).read_text())
+        self.assertIsNone(snapshot["cameras"]["gate"]["pending_restore"])
+        self.assertEqual(driver.applied[-1][0][0]["LightingMode"], "InfraredMode")
 
     def test_discovery_includes_restoration_diagnostic(self):
         self.ctl._discovery()
