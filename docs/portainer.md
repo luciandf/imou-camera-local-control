@@ -1,53 +1,99 @@
-# Deploy and manage with Portainer
+# Portainer deployment and updates
 
-The controller is an **external service**, not a Frigate add-on, and does not require opening an inbound port. It can run on the same Docker engine as Frigate, or on another engine with access to MQTT and camera DVRIP TCP/37777.
+This standalone bridge runs independently of Frigate and Home Assistant. It
+requires outbound MQTT connectivity and local TCP/37777 access to the cameras.
+No inbound ports need to be published.
 
-## Initial host preparation
+## What Portainer can build
 
-On the Docker host selected in Portainer:
+**Portainer supports Git-backed Compose stacks**, but deploying a `build:`
+section against a **remote Docker Agent** is unsupported in current Portainer.
+See [Portainer's known issue](https://docs.portainer.io/faqs/known-issues/docker-compose-files-including-build-steps-fail).
+
+The recommended workflow is **GitHub Actions builds and publishes the image to
+GitHub Container Registry (GHCR); Portainer deploys the prebuilt image**.
+This works whether Portainer is attached directly to the Docker socket or
+manages the Docker host remotely.
+
+For a **local Docker socket endpoint**, you can instead deploy a Git-backed
+stack with `docker-compose.yml` (contains `build: .`). This is not supported on
+remote Agent environments. The prebuilt-image path is preferred and tested by CI.
+
+## Initial host preparation (the Frigate Docker host)
+
+**Keep your existing deployment data.** These steps target
+`/opt/imou-frigate-spotlight` for compatibility with the first Portainer stack.
+Run on the actual Docker host, not the separate Portainer server:
 
 ```bash
 mkdir -p /opt/imou-frigate-spotlight/data
 cd /opt/imou-frigate-spotlight
-# Copy repository files into this directory (e.g. git clone, rsync or unzip)
-cp config.example.json config.json
-cp /path/to/your/verified/imou_dvrip.py ./imou_dvrip.py
+# If config.json already exists, DO NOT replace it.
+# If this is a first installation only, copy config.example.json to config.json
+# and edit broker IP, camera addresses and actual Frigate names.
 chown 10001:10001 data
 chmod 700 data
-# Edit config.json with your real broker and camera addresses
-# Verify there are no secrets in tracked files before any git push
-docker build -t imou-spotlight:0.1 .
-docker image ls --filter reference='imou-spotlight*'
+# Preserve config.json, .env, and data/state.json across upgrades.
 ```
 
-`imou_dvrip.py` is deliberately not included in this repository. It must be supplied by the user. If it has additional Python dependencies, add those dependencies to `requirements.txt` and rebuild.
+The runtime mounts `config.json` read-only and `data/` read-write. The DVRIP
+client is **inside the Docker image** and no longer requires a bind mount.
+Store `MQTT_USERNAME`, `MQTT_PASSWORD` and `CAMERA_PASSWORD` as Portainer stack
+environment variables. Do not commit credentials or runtime camera addresses.
 
-## Portainer Stack
+## First-time deployment from Git (recommended)
 
-1. Open **Portainer → Stacks → Add stack → Web editor**.
-2. Name the stack `imou-frigate-spotlight`.
-3. Paste `portainer-stack.example.yml` and adapt the absolute bind-mount paths for your Docker host.
-4. Add the stack environment variables `MQTT_USERNAME`, `MQTT_PASSWORD` and `CAMERA_PASSWORD` (Portainer Stack environment section). Do not paste credentials into public repository files.
-5. Click **Deploy the stack**. The image must already exist on the **same Docker engine** used by the Portainer environment. `pull_policy: never` prevents a pointless Docker Hub pull.
-6. Open **Containers → imou-spotlight → Logs**. Confirm MQTT connection and discovery. Check the three camera mapping IDs against your Frigate configuration.
+1. Check [GitHub Actions](https://github.com/luciandf/imou-camera-local-control/actions)
+   and ensure the `Test and publish container image` workflow succeeded.
+2. Check the [GHCR package](https://github.com/users/luciandf/packages/container/package/imou-camera-local-control).
+   New personal-account GHCR packages may default to **private**. Set it
+   **Public** in Package settings or configure authenticated `ghcr.io` registry
+   access in Portainer. A public package can be pulled anonymously.
+3. In **Portainer → Stacks → Add stack → Git Repository**, enter:
 
-Start with `auto_enabled: false` in `config.json` for each camera. Use the HA timed switch to test one spotlight before enabling person events.
+   - Repository: `https://github.com/luciandf/imou-camera-local-control.git`
+   - Reference: `refs/heads/main`
+   - Compose path: `portainer-git-stack.yml`
 
-### Persist recovery state
+4. Add stack variables: `MQTT_USERNAME`, `MQTT_PASSWORD`, `CAMERA_PASSWORD`.
+   Optionally set `IMAGE_TAG=sha-...` to pin a specific published commit.
+5. Deploy. Verify that only one container named `imou-spotlight` exists.
+6. In Home Assistant, start with automatic spotlight switches **OFF** and test
+   one timed manual light command and the subsequent restoration.
 
-Mount `/data` to a persistent, writable host directory owned by container UID `10001`. Losing that directory can prevent recovery after a crash. Never recreate, wipe or replace it casually during upgrades when a light might be ON.
+Git polling can fetch new Compose changes; **it does not itself compile Python**.
+The GitHub Actions workflow builds the image. A `latest` tag can be pulled on
+stack redeployment; wait until the image workflow has finished before pulling.
+For change control, pin `IMAGE_TAG=sha-...` and update it explicitly.
 
-### Updates
+## Updating an existing Portainer Web editor stack (no migration needed)
 
-The Portainer stack uses a locally built image tag. Changing the GitHub repository does **not** update your running container automatically.
+This is the **least disruptive option** if the old Portainer stack is already
+running and working:
 
-1. Copy updated code to the same host directory (leave `config.json`, `.env` and `data/` intact).
-2. Rebuild the image, preferably with a **new immutable tag** such as `imou-spotlight:0.2`.
-3. Change the stack's `image:` to the new tag and **Update the stack** in Portainer.
-4. Confirm the new container starts, restores any saved state if necessary, and connects to MQTT.
+1. Confirm all lights are OFF, disable auto mode temporarily, and make a backup
+   of `config.json` and `data/state.json` on the Frigate host.
+2. Wait until the GitHub Actions image publishing workflow has succeeded and
+   GHCR permissions allow Portainer to pull the image.
+3. In **Portainer → Stacks → imou-frigate-spotlight → Editor**, change
+   `image: imou-spotlight:0.1` to
+   `image: ghcr.io/luciandf/imou-camera-local-control:latest`.
+4. Remove any `pull_policy: never` entry and use `pull_policy: always`.
+5. Remove the old `/opt/imou-frigate-spotlight/imou_dvrip.py:/app/imou_dvrip.py:ro`
+   bind mount. Keep **the existing config and data mounts unchanged**.
+6. Keep `stop_grace_period: 60s`, the existing environment variables, and
+   all other security restrictions. Select **Update stack** and pull the image.
+7. Check the container logs, MQTT entities, manual light activation, and
+   restoration.
 
-Avoid modifying the spotlight container with `docker compose up` after moving stack management to Portainer; build the image with `docker build` but deploy through Portainer.
+Do **not** create a second stack while the original `imou-spotlight` container
+is running; both stacks would conflict over the container name and potentially
+compete for camera state. You can later convert to a Git-backed stack by
+removing the Portainer-managed stack **without deleting the bind-mounted host
+files**, then redeploying from Git with the same mounts and secrets.
 
-### Shutdown / recovery
+## Recovery constraints
 
-Use `stop_grace_period: 60s` (included in the example) so Docker does not cut short multiple camera restoration attempts. This improves clean shutdown but does **not** guarantee restoration after `SIGKILL`, loss of power or network. Follow `docs/recovery-testing.md` for live and simulated tests.
+Do not change or delete `/opt/imou-frigate-spotlight/data` or `state.json` while
+recovery is pending. A restart can restore light state only if the saved state
+survives and the camera is reachable. See [recovery tests](recovery-testing.md).

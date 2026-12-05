@@ -1,0 +1,29 @@
+# Portainer: Git repository or Web editor (Docker Standalone).
+# Prebuilt image is published by .github/workflows/publish.yml on main.
+# Git deployment does not require the remote Portainer Agent to build an image.
+# Config/state paths are on the target Docker engine, NOT on the Portainer host.
+services:
+  imou-spotlight:
+    image: ghcr.io/luciandf/imou-camera-local-control:${IMAGE_TAG:-latest}
+    pull_policy: always
+    container_name: imou-spotlight
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 60s
+    environment:
+      CONFIG_PATH: /app/config.json
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      MQTT_USERNAME: ${MQTT_USERNAME:?set MQTT_USERNAME in Portainer}
+      MQTT_PASSWORD: ${MQTT_PASSWORD:?set MQTT_PASSWORD in Portainer}
+      CAMERA_PASSWORD: ${CAMERA_PASSWORD:?set CAMERA_PASSWORD in Portainer}
+    volumes:
+      - /opt/imou-frigate-spotlight/config.json:/app/config.json:ro
+      - /opt/imou-frigate-spotlight/data:/data
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=8m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    # No published ports required; outgoing MQTT and camera TCP/37777 only.

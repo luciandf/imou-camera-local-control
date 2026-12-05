@@ -22,7 +22,7 @@ The working command uses `configManager.setTemporaryConfig` / `LightingScheme` w
 
 1. Prepare a Docker host that reaches Frigate's MQTT broker and the camera's local TCP **37777**.
 2. Copy `config.example.json` to **`config.json`** and update broker host, the actual Frigate camera IDs, camera IPs and zones. The sample addresses and names are **illustrations, not your actual system**. Keep `auto_enabled: false` initially.
-3. Supply the **existing tested** `imou_dvrip.py` module: the repo deliberately does not include that locally developed helper. It must export `DvripClient(ip, user, password, timeout=5)` with `.login()`, `.rpc()` and `.close()`. See [prerequisites and protocol](docs/dvrip-protocol.md). Additional helper dependencies may need to be added to `requirements.txt`.
+3. The tested DVRIP client `imou_dvrip.py` is **included in the repository and image**; no separate helper mount is required. It exports `DvripClient(ip, user, password, timeout=5)` with `.login()`, `.rpc()` and `.close()`. See [the verified protocol](docs/dvrip-protocol.md) and [acknowledgments](NOTICE.md).
 4. Configure camera and MQTT passwords in `.env` (for Docker Compose) or in **Portainer stack environment variables**. Never commit secrets, real `config.json`, or `data/state.json`.
 5. Ensure `data/` is writable by container UID **10001** and is **persistently mounted** at `/data`.
 6. Choose one deployment method:
@@ -31,7 +31,6 @@ The working command uses `configManager.setTemporaryConfig` / `LightingScheme` w
    ```bash
    cp config.example.json config.json
    cp .env.example .env
-   cp /path/to/imou_dvrip.py ./imou_dvrip.py
    mkdir -p data
    sudo chown 10001:10001 data
    chmod 700 data && chmod 600 .env
@@ -40,7 +39,7 @@ The working command uses `configManager.setTemporaryConfig` / `LightingScheme` w
    docker compose logs -f --tail=100 imou-spotlight
    ```
 
-   **Portainer:** follow [Portainer deployment instructions](docs/portainer.md) and `portainer-stack.example.yml`. Portainer must use the Docker engine on which the image was built.
+   **Portainer:** follow [Portainer deployment instructions](docs/portainer.md) and `portainer-git-stack.yml`. GitHub Actions publishes a multi-architecture container image to GHCR so a **remote Portainer Agent does not need to build it**. First-time GHCR package visibility must be checked before deploying.
 
 ## Home Assistant controls
 
@@ -100,10 +99,26 @@ python -m unittest discover -s tests -v
 
 The **12 offline unit tests** cover payload structure, manual and automatic timing, zones, maximum activation, snapshot persistence, restart recovery, restoration retries when a camera is unavailable, MQTT-disconnect timeout behavior, and diagnostic discovery. They mock DVRIP and MQTT; they **do not** validate actual container signals, physical LED state after a power failure, or reconnect behavior on real cameras.
 
+## GitHub Actions and Portainer Git deployment
+
+Every `main` update triggers an Actions workflow that runs the unit tests and
+builds `linux/amd64` and `linux/arm64` images for
+`ghcr.io/luciandf/imou-camera-local-control:latest` and a commit-specific
+`sha-...` tag. The workflow must complete successfully before any image can be
+pulled. A new GHCR package may initially be **private**, even for a public
+source repository; set package visibility to Public or configure registry
+credentials in Portainer.
+
+Portainer can deploy `portainer-git-stack.yml` directly from this repository,
+but **remote Portainer Agent deployments cannot build `build:` directives**.
+Use the prebuilt image. Existing Web-editor stacks can be upgraded without
+removing the stack by updating the image reference and removing the obsolete
+DVRIP-helper bind mount. [Exact steps](docs/portainer.md).
+
 ## Security, licensing and scope
 
 - Keep DVRIP on a trusted LAN; do not publish TCP/37777 or share camera administrator credentials.
-- Keep `.env`, `config.json`, `imou_dvrip.py`, and `data/` out of git; see `.gitignore` and `.dockerignore`.
+- Keep `.env`, `config.json`, and `data/` out of git; see `.gitignore` and `.dockerignore`. The helper `imou_dvrip.py` is included (it contains no credentials).
 - Audio (microphone recording and speaker talkback), siren control, and vendor-cloud functionality are **out of scope** pending physical testing and protocol validation.
-- A permissive **MIT license is recommended** for this small community bridge (Frigate itself uses MIT). **License has not yet been selected by the repository owner**, so no license grant is implied until a `LICENSE` file is added.
+- Licensed under the [MIT License](LICENSE). See [acknowledgments](NOTICE.md) for protocol research credits and source provenance.
 - See [Frigate MQTT](https://docs.frigate.video/integrations/mqtt/), [Frigate–Home Assistant integration](https://docs.frigate.video/integrations/home-assistant/), [HA MQTT discovery](https://www.home-assistant.io/integrations/mqtt/), and [Docker Compose stop grace](https://docs.docker.com/reference/compose-file/services/).

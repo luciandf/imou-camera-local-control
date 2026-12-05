@@ -1,24 +1,23 @@
-# Portainer > Stacks > Add stack > Web editor
-# Build the image locally on the SAME Docker engine before deployment:
-#   docker build -t imou-spotlight:0.1 .
-# Update bind-mount paths to match the chosen host directory.
+# Portainer: Git repository or Web editor (Docker Standalone).
+# Prebuilt image is published by .github/workflows/publish.yml on main.
+# Git deployment does not require the remote Portainer Agent to build an image.
+# Config/state paths are on the target Docker engine, NOT on the Portainer host.
 services:
   imou-spotlight:
-    image: imou-spotlight:0.1
-    pull_policy: never
+    image: ghcr.io/luciandf/imou-camera-local-control:${IMAGE_TAG:-latest}
+    pull_policy: always
     container_name: imou-spotlight
     restart: unless-stopped
     init: true
     stop_grace_period: 60s
     environment:
       CONFIG_PATH: /app/config.json
-      LOG_LEVEL: INFO
-      MQTT_USERNAME: ${MQTT_USERNAME}
-      MQTT_PASSWORD: ${MQTT_PASSWORD}
-      CAMERA_PASSWORD: ${CAMERA_PASSWORD}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      MQTT_USERNAME: ${MQTT_USERNAME:?set MQTT_USERNAME in Portainer}
+      MQTT_PASSWORD: ${MQTT_PASSWORD:?set MQTT_PASSWORD in Portainer}
+      CAMERA_PASSWORD: ${CAMERA_PASSWORD:?set CAMERA_PASSWORD in Portainer}
     volumes:
       - /opt/imou-frigate-spotlight/config.json:/app/config.json:ro
-      - /opt/imou-frigate-spotlight/imou_dvrip.py:/app/imou_dvrip.py:ro
       - /opt/imou-frigate-spotlight/data:/data
     read_only: true
     tmpfs:
@@ -27,4 +26,4 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
-    # No published ports required; outgoing MQTT and camera DVRIP only.
+    # No published ports required; outgoing MQTT and camera TCP/37777 only.
