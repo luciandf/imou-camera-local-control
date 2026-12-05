@@ -1,6 +1,6 @@
 # Recovery testing: normal restart, unexpected stop, MQTT outage, camera outage
 
-**Status (2026-12-05):** A live graceful Docker restart (`docker restart -t 60 imou-spotlight`) during manual white-light illumination on the updated GHCR image **successfully restored the original infrared mode**, as reported by the operator. Manual spotlight control and synthetic Frigate MQTT person events were also tested successfully. Forced termination (`SIGKILL`), actual camera/broker outages, genuine Frigate person detections, and prolonged power failures remain **unverified on physical cameras**. Offline unit tests cover the corresponding software state transitions.
+**Status (2026-12-05):** A live graceful Docker restart (`docker restart -t 60 imou-spotlight`) during manual white-light illumination on the updated GHCR image **successfully restored the original infrared mode**, as reported by the operator. Manual spotlight control and synthetic Frigate MQTT person events were also tested successfully. A subsequent forced-termination (`SIGKILL`) test on Gate confirmed recovery from persisted state: the replacement process logged `Recovering pending spotlight state: gate`, then `gate spotlight restored`, and reconnected to MQTT; physical LED state during this second test was not independently supplied. Actual camera/broker outages, genuine Frigate person detections, and prolonged power failures remain **unverified on physical cameras**. Offline unit tests cover the corresponding software state transitions.
 
 ## Design and limits
 
@@ -50,6 +50,8 @@ The Home Assistant diagnostic binary sensor **Restoration pending** (or the reta
 
 3. The next process should report `Recovering pending spotlight state: <camera>` and `<camera> spotlight restored`.
 4. Verify white LEDs turn OFF, infrared mode resumes, and **Restoration pending** goes OFF. Verify `pending_restore` is `null` in the persisted state.
+
+**Observed result for Test B (2026-12-05):** Log-confirmed PASS on Gate after a forced termination. The controller had previously logged `gate spotlight ON` at 01:03:04; after restart it logged `Loaded persisted state from /data/state.json` at 01:03:43, `Recovering pending spotlight state: gate` at 01:03:43, `gate spotlight restored` at 01:03:44, and `Connected to MQTT` at 01:03:44. No `Received signal 15` appears during this second sequence, unlike the graceful restart at 00:59:02. These logs demonstrate recovery logic and successful DVRIP response, not an independently documented LED-state observation or proof of recovery after hardware power loss.
 
 A forced kill must **never** be performed on Frigate or the shared MQTT broker for this test.
 
