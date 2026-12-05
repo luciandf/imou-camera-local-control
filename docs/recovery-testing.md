@@ -1,6 +1,6 @@
 # Recovery testing: normal restart, unexpected stop, MQTT outage, camera outage
 
-**Status:** Software recovery paths have offline unit tests. Physical recovery after Docker failures, broker interruptions, camera outages, and prolonged power failures has **not yet been verified** on an IPC-F42FE. The manual spotlight and synthetic MQTT event paths have been observed working.
+**Status (2026-12-05):** A live graceful Docker restart (`docker restart -t 60 imou-spotlight`) during manual white-light illumination on the updated GHCR image **successfully restored the original infrared mode**, as reported by the operator. Manual spotlight control and synthetic Frigate MQTT person events were also tested successfully. Forced termination (`SIGKILL`), actual camera/broker outages, genuine Frigate person detections, and prolonged power failures remain **unverified on physical cameras**. Offline unit tests cover the corresponding software state transitions.
 
 ## Design and limits
 
@@ -31,6 +31,8 @@ The Home Assistant diagnostic binary sensor **Restoration pending** (or the reta
 3. Inspect the camera image and the logs: `docker logs --tail 100 imou-spotlight`.
 4. Verify the spotlight returns to its original IR mode, the switch becomes OFF, and **Restoration pending** is OFF.
 5. Expected normal-shutdown log contains `Received signal`, followed by `<camera> spotlight restored`. A restart might instead leave a pending snapshot to be recovered on startup; both are acceptable if restoration is verified.
+
+**Observed result for Test A (2026-12-05):** Passed on one Imou IPC-F42FE with the updated GHCR controller: white LEDs illuminated before the Docker restart; original infrared lighting resumed afterward. MQTT recovery diagnostics and the exact signal-handler log sequence were not independently reviewed. This does **not** establish recovery after a forced kill or power outage.
 
 ## Test B — unexpected termination / crash (live, disruptive to this controller only)
 

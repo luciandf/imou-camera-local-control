@@ -2,7 +2,7 @@
 
 An **external, cloud-free MQTT/DVRIP service** that controls white spotlights on compatible Imou cameras using Frigate tracked-person events and optional Home Assistant switches. Docker/Portainer-friendly; no modifications to Frigate and no camera port forwarding.
 
-> **Project status (December 2026):** The white-light DVRIP command was physically verified on an **Imou IPC-F42FE**, and a locally deployed controller has successfully handled **manual Home Assistant activation and synthetic Frigate MQTT person events**. Real person detections and interruption/recovery tests are still pending. Protocol compatibility with other camera models and firmware is unverified. This is a community integration, **not an official Frigate, Imou, or Home Assistant project**.
+> **Project status (December 2026):** The white-light DVRIP command was physically verified on an **Imou IPC-F42FE**, and a locally deployed controller has successfully handled **manual Home Assistant activation and synthetic Frigate MQTT person events**. A live graceful Docker restart test restored the original infrared lighting on the updated GHCR image. Unexpected termination, camera/broker outages, and genuine Frigate person detections remain to be tested end to end. Protocol compatibility with other camera models and firmware is unverified. This is a community integration, **not an official Frigate, Imou, or Home Assistant project**.
 
 ## Architecture
 
