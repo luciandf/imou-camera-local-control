@@ -109,9 +109,11 @@ pulled. A new GHCR package may initially be **private**, even for a public
 source repository; set package visibility to Public or configure registry
 credentials in Portainer.
 
-Portainer can deploy `portainer-git-stack.yml` directly from this repository,
-but **remote Portainer Agent deployments cannot build `build:` directives**.
-Use the prebuilt image. Existing Web-editor stacks can be upgraded without
+Portainer offers Git-backed stacks, but this repository uses Git SHA-256 object IDs;
+compatibility with the Portainer version's Git importer is **not yet verified**.
+For the existing Portainer Web-editor stack, use the prebuilt GHCR image and
+keep the current stack. **Remote Portainer Agent deployments cannot build
+`build:` directives**. Existing Web-editor stacks can be upgraded without
 removing the stack by updating the image reference and removing the obsolete
 DVRIP-helper bind mount. [Exact steps](docs/portainer.md).
 

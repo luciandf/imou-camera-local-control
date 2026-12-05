@@ -41,7 +41,21 @@ client is **inside the Docker image** and no longer requires a bind mount.
 Store `MQTT_USERNAME`, `MQTT_PASSWORD` and `CAMERA_PASSWORD` as Portainer stack
 environment variables. Do not commit credentials or runtime camera addresses.
 
-## First-time deployment from Git (recommended)
+## SHA-256 Git repository compatibility
+
+**Important for this repository:** GitHub reports SHA-256 object IDs (64 hexadecimal
+characters). Portainer's Git integration has historically used go-git v5, and
+SHA-256 repository support depends on the Git implementation/version installed.
+We have **not verified** Portainer's Git importer against this new SHA-256
+repository. A repository clone failure is not a camera or Docker issue.
+
+**Recommended for the existing working deployment:** keep the Portainer
+Web-editor stack and update only its image to the successful GHCR build, as
+described below. This does not require Portainer to clone any Git repository.
+If you want Portainer's Git-backed source management later, test its clone
+compatibility first while leaving the working stack intact.
+
+## Optional first-time deployment from Git (version-dependent)
 
 1. Check [GitHub Actions](https://github.com/luciandf/imou-camera-local-control/actions)
    and ensure the `Test and publish container image` workflow succeeded.
