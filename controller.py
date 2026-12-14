@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """Frigate MQTT -> Imou DVRIP spotlight bridge.
 
-The included DVRIP module is deliberately NOT reimplemented: mount the exact
-imou_dvrip.py that was verified to work with the user's IPC-F42FE cameras.
+The bundled imou_dvrip.py implements the locally verified IPC-F42FE transport.
 """
 
 from __future__ import annotations
@@ -48,6 +47,53 @@ def white_profiles(config: dict) -> list[list[dict]]:
     return wire
 
 
+def validate_brightness(value: Any) -> int:
+    if type(value) is not int or not 1 <= value <= 100:
+        raise ValueError("illumination brightness must be an integer from 1 to 100")
+    return value
+
+
+def validate_lighting_v2(table: Any) -> None:
+    """Validate the observed [channel][profile][light] layout; never guess."""
+    if not isinstance(table, list) or not table:
+        raise ValueError("Unexpected Lighting_V2 channel layout")
+    for channel in table:
+        if not isinstance(channel, list) or not channel:
+            raise ValueError("Unexpected Lighting_V2 profile layout")
+        for profile in channel:
+            if not isinstance(profile, list) or not profile or not all(
+                isinstance(light, dict) and isinstance(light.get("LightType"), str)
+                for light in profile
+            ):
+                raise ValueError("Unexpected Lighting_V2 light layout")
+            white = [light for light in profile if light["LightType"] == "WhiteLight"]
+            if len(white) != 1 or not isinstance(white[0].get("Mode"), str):
+                raise ValueError("Expected one WhiteLight entry per Lighting_V2 profile")
+
+
+def illumination_profiles(table: Any, mode: str, brightness: int) -> list:
+    validate_lighting_v2(table)
+    if mode not in {"manual", "auto"}:
+        raise ValueError("Invalid illumination override mode")
+    validate_brightness(brightness)
+    wire = copy.deepcopy(table)
+    for channel in wire:
+        for profile in channel:
+            for light in profile:
+                if light["LightType"] != "WhiteLight":
+                    continue
+                light["Mode"] = "Manual" if mode == "manual" else "Auto"
+                if mode == "manual":
+                    near = light.get("NearLight")
+                    if not isinstance(near, list) or len(near) != 1 or not isinstance(
+                        near[0], dict
+                    ) or "Light" not in near[0]:
+                        raise ValueError("Unsupported WhiteLight NearLight layout")
+                    # Preserve angle, brightness cap, and every unrelated field.
+                    near[0]["Light"] = brightness
+    return wire
+
+
 class DvripSpotlight:
     def __init__(self, ip: str, user: str, password: str, timeout: int = 5):
         self.ip, self.user, self.password, self.timeout = ip, user, password, timeout
@@ -68,16 +114,52 @@ class DvripSpotlight:
         finally:
             client.close()
 
+    def read_lighting_v2(self) -> list:
+        client = self._client()
+        try:
+            client.login()
+            response = client.rpc("configManager.getConfig", {"name": "Lighting_V2"})
+            if response.get("result") is not True:
+                raise RuntimeError(f"Lighting_V2 getConfig failed: {response}")
+            table = response["params"]["table"]
+            validate_lighting_v2(table)
+            return table
+        finally:
+            client.close()
+
+    @staticmethod
+    def _write(client, name: str, table: list) -> None:
+        response = client.rpc(
+            "configManager.setTemporaryConfig", {"name": name, "table": table}
+        )
+        if response.get("result") is not True:
+            raise RuntimeError(f"{name} setTemporaryConfig failed: {response}")
+
     def apply(self, wire_profiles: list[list[dict]]) -> None:
         client = self._client()
         try:
             client.login()
-            response = client.rpc(
-                "configManager.setTemporaryConfig",
-                {"name": "LightingScheme", "table": wire_profiles},
-            )
-            if response.get("result") is not True:
-                raise RuntimeError(f"LightingScheme setTemporaryConfig failed: {response}")
+            self._write(client, "LightingScheme", wire_profiles)
+        finally:
+            client.close()
+
+    def apply_pair(self, scheme: list, lighting_v2: list, *, restoring: bool = False) -> None:
+        """Use one authenticated session for the experimentally verified sequence."""
+        validate_lighting_v2(lighting_v2)
+        client = self._client()
+        try:
+            client.login()
+            if restoring:
+                # Restore the scheme first to extinguish the white light.
+                # Even if the first write fails, attempt the second; the caller
+                # retains BOTH snapshots on any error and retries the pair.
+                try:
+                    self._write(client, "LightingScheme", scheme)
+                finally:
+                    self._write(client, "Lighting_V2", lighting_v2)
+            else:
+                self._write(client, "Lighting_V2", lighting_v2)
+                self._write(client, "LightingScheme", scheme)
         finally:
             client.close()
 
@@ -90,6 +172,10 @@ class Camera:
     zones: set[str]
     auto_enabled: bool = False
     original: dict | None = None
+    original_v2: list | None = None
+    illumination_mode: str = "default"
+    brightness: int = 50
+    applied_brightness: int | None = None
     light_on: bool = False
     restore_pending: bool = False  # interrupted or failed write/restore, not normal illumination
     manual_until: float = 0
@@ -142,10 +228,18 @@ class Controller:
                 raise ValueError(f"{key}: zones must be a list of non-empty strings")
             if "*" in zone_names and len(zone_names) != 1:
                 raise ValueError(f"{key}: wildcard zone '*' must be used alone")
+            illumination = entry.get("illumination", {})
+            if not isinstance(illumination, dict):
+                raise ValueError(f"{key}: illumination must be an object")
+            mode = illumination.get("mode", "default")
+            if mode not in ("default", "manual", "auto"):
+                raise ValueError(f"{key}: illumination mode must be default, manual, or auto")
+            brightness = validate_brightness(illumination.get("brightness", 50))
             camera = Camera(
                 key=key, ip=entry["ip"], frigate_id=entry["frigate_camera"],
                 zones=set(zone_names),
                 auto_enabled=as_bool(entry.get("auto_enabled", False)),
+                illumination_mode=mode, brightness=brightness,
             )
             self.cameras[key] = camera
             self.drivers[key] = driver_factory(
@@ -179,10 +273,20 @@ class Controller:
                 continue
             cam = self.cameras[key]
             cam.auto_enabled = bool(entry.get("auto_enabled", cam.auto_enabled))
+            if cam.illumination_mode == "manual" and "brightness" in entry:
+                cam.brightness = validate_brightness(entry["brightness"])
             original = entry.get("pending_restore")
             if original is not None:
-                to_wire_profiles(original)
-                cam.original = original
+                # Legacy snapshots directly contain {"table": [...]}.
+                # A pair deliberately uses a distinct structure so an older
+                # controller fails validation instead of discarding Lighting_V2.
+                if isinstance(original, dict) and "LightingScheme" in original:
+                    cam.original = original["LightingScheme"]
+                    cam.original_v2 = original["Lighting_V2"]
+                    validate_lighting_v2(cam.original_v2)
+                else:
+                    cam.original = original
+                to_wire_profiles(cam.original)
                 cam.light_on = True  # must restore before accepting new actions
                 cam.restore_pending = True  # recovered snapshot means interruption
                 cam.first_on_at = self.clock()
@@ -194,7 +298,12 @@ class Controller:
             "cameras": {
                 k: {
                     "auto_enabled": c.auto_enabled,
-                    "pending_restore": c.original,
+                    "pending_restore": (
+                        {"LightingScheme": c.original, "Lighting_V2": c.original_v2}
+                        if c.original_v2 is not None else c.original
+                    ),
+                    **({"brightness": c.brightness}
+                       if c.illumination_mode == "manual" else {}),
                 }
                 for k, c in self.cameras.items()
             }
@@ -212,6 +321,8 @@ class Controller:
     def _publish_camera(self, cam: Camera) -> None:
         self._publish(f"{self.prefix}/{cam.key}/light/state", "ON" if cam.light_on else "OFF")
         self._publish(f"{self.prefix}/{cam.key}/auto/state", "ON" if cam.auto_enabled else "OFF")
+        if cam.illumination_mode == "manual":
+            self._publish(f"{self.prefix}/{cam.key}/brightness/state", str(cam.brightness))
         # Diagnostic reports a failed/interrupted operation that still needs
         # restoration. Normal timed illumination is NOT a fault.
         self._publish(
@@ -246,6 +357,24 @@ class Controller:
                     f"homeassistant/switch/imou_spotlight_{cam.key}_{kind}/config",
                     json.dumps(entity),
                 )
+            # Brightness is an independent MQTT Number, not a light switch:
+            # adjusting it while idle must never activate the spotlight.
+            number_topic = f"homeassistant/number/imou_spotlight_{cam.key}_brightness/config"
+            if cam.illumination_mode == "manual":
+                number = {
+                    "name": "Spotlight brightness",
+                    "unique_id": f"imou_spotlight_{cam.key}_brightness",
+                    "command_topic": f"{self.prefix}/{cam.key}/brightness/set",
+                    "state_topic": f"{self.prefix}/{cam.key}/brightness/state",
+                    "availability_topic": f"{self.prefix}/availability",
+                    "min": 1, "max": 100, "step": 1, "mode": "slider",
+                    "unit_of_measurement": "%",
+                    "icon": "mdi:brightness-6", "device": device,
+                }
+                self._publish(number_topic, json.dumps(number))
+            else:
+                # Clear previous retained discovery if the user disables manual mode.
+                self._publish(number_topic, "")
             # Expose failed/interrupted restoration; normal ON does not alarm.
             diagnostic = {
                 "name": "Restoration pending",
@@ -354,9 +483,35 @@ class Controller:
         if pieces[:len(base)] != base or pieces[-1] != "set":
             return
         key, kind = pieces[-3], pieces[-2]
-        if key not in self.cameras or kind not in {"auto", "light"} or payload not in {"ON", "OFF"}:
+        if key not in self.cameras:
             return
         cam = self.cameras[key]
+        if kind == "brightness":
+            if cam.illumination_mode != "manual":
+                return
+            try:
+                # MQTT Number may emit an integral decimal such as "50.0".
+                value = float(payload)
+                if not value.is_integer() or not 1 <= value <= 100:
+                    raise ValueError("out of range")
+                brightness = validate_brightness(int(value))
+            except (ValueError, OverflowError):
+                LOG.warning("%s ignoring invalid brightness %r", key, payload)
+                return
+            previous = cam.brightness
+            cam.brightness = brightness
+            try:
+                self._save_state()
+            except Exception:
+                cam.brightness = previous
+                LOG.exception("%s could not persist brightness", key)
+                self._publish_camera(cam)
+                return
+            self._publish_camera(cam)
+            LOG.info("%s requested brightness %s%%", key, brightness)
+            return
+        if kind not in {"auto", "light"} or payload not in {"ON", "OFF"}:
+            return
         if kind == "auto":
             cam.auto_enabled = payload == "ON"
             if not cam.auto_enabled:
@@ -380,26 +535,66 @@ class Controller:
     def _turn_on(self, cam: Camera, now: float) -> None:
         driver = self.drivers[cam.key]
         original = driver.read_original()
-        # Persist restoration data BEFORE issuing the physical ON command.
+        scheme = white_profiles(original)
+        original_v2 = None
+        override = None
+        if cam.illumination_mode != "default":
+            original_v2 = driver.read_lighting_v2()
+            override = illumination_profiles(original_v2, cam.illumination_mode, cam.brightness)
+        # Persist all restoration data BEFORE either temporary write.
         cam.original = original
-        self._save_state()
-        cam.restore_pending = False  # a normal active spotlight is not a fault
+        cam.original_v2 = original_v2
+        try:
+            self._save_state()
+        except Exception:
+            # No camera write has occurred; never activate without a durable snapshot.
+            cam.original = None
+            cam.original_v2 = None
+            raise
+        cam.restore_pending = False
         self._publish_camera(cam)
-        driver.apply(white_profiles(original))
+        if override is not None:
+            driver.apply_pair(scheme, override)
+        else:
+            driver.apply(scheme)
         cam.light_on = True
+        cam.applied_brightness = cam.brightness if cam.illumination_mode == "manual" else None
         cam.first_on_at = now
-        LOG.info("%s spotlight ON", cam.key)
+        LOG.info("%s spotlight ON (illumination=%s%s)", cam.key, cam.illumination_mode,
+                 f", brightness={cam.brightness}%" if cam.illumination_mode == "manual" else "")
         self._publish_camera(cam)
+
+    def _refresh_brightness(self, cam: Camera) -> None:
+        # Never replace the original snapshots or extend an activation timer.
+        if cam.original is None or cam.original_v2 is None:
+            raise RuntimeError("Cannot adjust brightness without both original snapshots")
+        override = illumination_profiles(cam.original_v2, "manual", cam.brightness)
+        self.drivers[cam.key].apply_pair(white_profiles(cam.original), override)
+        cam.applied_brightness = cam.brightness
+        LOG.info("%s applied brightness %s%%", cam.key, cam.brightness)
 
     def _turn_off(self, cam: Camera) -> None:
         if cam.original is None:
             LOG.error("%s has no saved original configuration; cannot safely restore", cam.key)
             return
-        self.drivers[cam.key].apply(to_wire_profiles(cam.original))
-        cam.light_on = False
+        driver = self.drivers[cam.key]
+        scheme = to_wire_profiles(cam.original)
+        if cam.original_v2 is not None:
+            driver.apply_pair(scheme, cam.original_v2, restoring=True)
+        else:
+            driver.apply(scheme)
+        # Do not discard either snapshot if a write or the state commit fails.
+        original, original_v2 = cam.original, cam.original_v2
         cam.original = None
+        cam.original_v2 = None
+        try:
+            self._save_state()
+        except Exception:
+            cam.original, cam.original_v2 = original, original_v2
+            raise
+        cam.light_on = False
+        cam.applied_brightness = None
         cam.restore_pending = False
-        self._save_state()
         LOG.info("%s spotlight restored", cam.key)
         self._publish_camera(cam)
 
@@ -446,14 +641,18 @@ class Controller:
             if now < cam.retry_after:
                 continue
             try:
-                if cam.original is not None and not cam.light_on:
-                    # A previous ON command may have failed after changing
-                    # hardware; restore first, then retry ON next tick.
+                if cam.original is not None and (cam.restore_pending or not cam.light_on):
+                    # An interrupted activation or partial restoration must be
+                    # resolved before any new activation, even if a person remains.
                     self._turn_off(cam)
                 elif cam.light_on and not wants_on:
                     self._turn_off(cam)
                 elif not cam.light_on and wants_on:
                     self._turn_on(cam, now)
+                elif cam.light_on and cam.illumination_mode == "manual" and (
+                    cam.applied_brightness != cam.brightness
+                ):
+                    self._refresh_brightness(cam)
             except Exception as exc:
                 cam.last_command_error = str(exc)
                 if cam.original is not None:

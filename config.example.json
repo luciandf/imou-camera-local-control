@@ -21,7 +21,11 @@
       "ip": "192.168.1.101",
       "frigate_camera": "front_gate",
       "zones": [],
-      "auto_enabled": false
+      "auto_enabled": false,
+      "illumination": {
+        "mode": "default",
+        "brightness": 50
+      }
     },
     {
       "id": "veranda",

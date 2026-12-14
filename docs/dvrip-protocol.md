@@ -32,6 +32,23 @@ Call `configManager.setTemporaryConfig` with the above parameters. Read the actu
 
 Earlier tests using a nested dictionary (`{"table":{"table":[...]}}`) or a one-dimensional array received `result: true` but **did not activate the white LEDs**. Changing `Lighting_V2` alone also produced `result: true` without physical illumination. Therefore a successful RPC reply cannot replace physical verification.
 
+## Additional discovery: forced white-light intensity
+
+On 14 December 2026 the operator reported that WhiteMode alone worked on two
+IPC-F42FE cameras but not on another of the same model/firmware. A comparison
+showed differing PercentOfMaxBrightness values in Lighting and Lighting_V2,
+but changing maximum-brightness limits alone did not resolve the problem.
+A temporary write setting WhiteLight Mode to Manual and NearLight[0].Light to
+50 in each Lighting_V2 profile, followed by the two-dimensional WhiteMode
+LightingScheme write, physically illuminated the problematic camera. The
+operator also confirmed restoration. Persistent setConfig was used in an
+earlier successful experiment but is unnecessary for the verified temporary
+sequence. The exact underlying auto-control trigger is not established.
+getConfig may return stored values during an active temporary override.
+
+See [illumination configuration](illumination.md) for per-camera modes,
+brightness control, the two-table snapshot, and the remaining integration tests.
+
 ## Operational safety
 
 - Use local trusted network access; do not expose the DVRIP port to the internet.

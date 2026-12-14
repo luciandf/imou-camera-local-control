@@ -8,6 +8,9 @@ entities:
     name: Gate - timed manual
   - entity: switch.imou_gate_automatic_spotlight
     name: Gate - Frigate automatic
+  # Uncomment after enabling manual illumination for this camera and verifying its entity ID.
+  # - entity: number.imou_gate_spotlight_brightness
+  #   name: Gate - requested intensity
   - entity: binary_sensor.imou_gate_restoration_pending
     name: Gate - restoration pending
   - type: divider

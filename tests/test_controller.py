@@ -30,17 +30,30 @@ sys.modules[spec.name] = module
 spec.loader.exec_module(module)
 
 SCHEME = {"table": [{"LightingMode": "InfraredMode"}] * 3}
+LIGHTING_V2 = [[[
+    {"LightType": "InfraredLight", "Mode": "Auto", "PercentOfMaxBrightness": 100},
+    {"LightType": "WhiteLight", "Mode": "Auto", "NearLight": [{"Angle": 0, "Light": 0}],
+     "PercentOfMaxBrightness": 100, "Correction": 50},
+    {"LightType": "AIMixLight", "Mode": "Auto", "PercentOfMaxBrightness": 0},
+] for _ in range(3)]]
 
 class FakeDriver:
     instances = {}
     def __init__(self, ip, username, password, timeout=5):
         self.ip = ip
         self.applied = []
+        self.pairs = []
+        self.illumination_reads = 0
         FakeDriver.instances[ip] = self
     def read_original(self):
         return json.loads(json.dumps(SCHEME))
     def apply(self, wire):
         self.applied.append(wire)
+    def read_lighting_v2(self):
+        self.illumination_reads += 1
+        return json.loads(json.dumps(LIGHTING_V2))
+    def apply_pair(self, scheme, lighting_v2, *, restoring=False):
+        self.pairs.append((scheme, lighting_v2, restoring))
 
 class FakeMQTT:
     def __init__(self):
@@ -337,6 +350,208 @@ class SpotlightTests(unittest.TestCase):
         key = "homeassistant/binary_sensor/imou_spotlight_gate_restore_pending/config"
         self.assertEqual(configs[key]["device_class"], "problem")
         self.assertEqual(configs[key]["state_topic"], "imou_spotlight/gate/restore_pending/state")
+
+
+    def configure_illumination(self, mode="manual", brightness=50):
+        self.cfg["cameras"][0]["illumination"] = {"mode": mode, "brightness": brightness}
+        with patch.dict(os.environ, {"CAMERA_PASSWORD": "test"}):
+            self.ctl = module.Controller(self.cfg, driver_factory=FakeDriver,
+                                         mqtt_client=self.mqtt, clock=lambda: self.now)
+        self.driver = FakeDriver.instances["192.168.65.95"]
+        self.cam = self.ctl.cameras["gate"]
+
+    def saved_camera(self):
+        return json.loads(pathlib.Path(self.cfg["settings"]["state_file"]).read_text())["cameras"]["gate"]
+
+    def test_default_does_not_read_or_modify_lighting_v2(self):
+        self.ctl.handle_command("imou_spotlight/gate/light/set", "ON", self.now)
+        self.tick()
+        self.assertEqual(self.driver.illumination_reads, 0)
+        self.assertEqual(self.driver.pairs, [])
+        self.assertIn("table", self.saved_camera()["pending_restore"])
+
+    def test_manual_profile_changes_only_white_mode_and_near_light(self):
+        result = module.illumination_profiles(LIGHTING_V2, "manual", 50)
+        self.assertEqual(LIGHTING_V2[0][0][1]["Mode"], "Auto")
+        for before, after in zip(LIGHTING_V2[0], result[0]):
+            self.assertEqual(after[0], before[0])
+            self.assertEqual(after[2], before[2])
+            self.assertEqual(after[1]["Mode"], "Manual")
+            self.assertEqual(after[1]["NearLight"], [{"Angle": 0, "Light": 50}])
+            self.assertEqual(after[1]["PercentOfMaxBrightness"], 100)
+            self.assertEqual(after[1]["Correction"], 50)
+
+    def test_manual_snapshot_precedes_both_writes_and_restores_both(self):
+        self.configure_illumination()
+        apply = self.driver.apply_pair
+        def verify_before_write(scheme, v2, *, restoring=False):
+            saved = self.saved_camera()["pending_restore"]
+            self.assertEqual(saved, {"LightingScheme": SCHEME, "Lighting_V2": LIGHTING_V2})
+            apply(scheme, v2, restoring=restoring)
+        self.driver.apply_pair = verify_before_write
+        self.ctl.handle_command("imou_spotlight/gate/light/set", "ON", self.now)
+        self.tick()
+        self.assertTrue(self.cam.light_on)
+        self.assertEqual(self.driver.pairs[-1][1][0][0][1]["Mode"], "Manual")
+        self.now += 11
+        self.tick()
+        self.assertEqual(self.driver.pairs[-1], (module.to_wire_profiles(SCHEME), LIGHTING_V2, True))
+        self.assertFalse(self.cam.light_on)
+        self.assertIsNone(self.saved_camera()["pending_restore"])
+
+    def test_auto_override_preserves_intensity_fields(self):
+        self.configure_illumination("auto")
+        self.ctl.handle_command("imou_spotlight/gate/light/set", "ON", self.now)
+        self.tick()
+        self.assertEqual(self.driver.pairs[-1][1], LIGHTING_V2)
+        self.assertIsNotNone(self.cam.original_v2)
+
+    def test_brightness_slider_persists_without_activating_idle_camera(self):
+        self.configure_illumination()
+        self.ctl.handle_command("imou_spotlight/gate/brightness/set", "73.0", self.now)
+        self.tick()
+        self.assertFalse(self.cam.light_on)
+        self.assertEqual(self.driver.pairs, [])
+        self.assertEqual(self.saved_camera()["brightness"], 73)
+        self.configure_illumination("manual", 50)
+        self.assertEqual(self.cam.brightness, 73)
+
+    def test_brightness_live_update_does_not_reset_snapshot_or_timer(self):
+        self.configure_illumination()
+        self.ctl.handle_command("imou_spotlight/gate/light/set", "ON", self.now)
+        self.tick()
+        before = self.saved_camera()["pending_restore"]
+        start, deadline = self.cam.first_on_at, self.cam.manual_until
+        self.now += 1
+        self.ctl.handle_command("imou_spotlight/gate/brightness/set", "75", self.now)
+        self.tick()
+        self.assertEqual(self.driver.pairs[-1][1][0][0][1]["NearLight"][0]["Light"], 75)
+        self.assertEqual(self.saved_camera()["pending_restore"], before)
+        self.assertEqual((self.cam.first_on_at, self.cam.manual_until), (start, deadline))
+        self.now += 10
+        self.tick()
+        self.assertFalse(self.cam.light_on)
+
+    def test_brightness_rejects_invalid_values_and_ignores_nonmanual(self):
+        self.configure_illumination()
+        for value in ("0", "101", "4.5", "nan", "inf", "ON"):
+            with self.assertLogs("imou-spotlight", level="WARNING"):
+                self.ctl.handle_command("imou_spotlight/gate/brightness/set", value, self.now)
+            self.assertEqual(self.cam.brightness, 50)
+        self.configure_illumination("default")
+        self.ctl.handle_command("imou_spotlight/gate/brightness/set", "75", self.now)
+        self.assertEqual(self.cam.brightness, 50)
+
+    def test_manual_number_discovery_and_cleanup(self):
+        self.configure_illumination()
+        self.ctl._discovery()
+        topic = "homeassistant/number/imou_spotlight_gate_brightness/config"
+        config = json.loads(dict(self.mqtt.published)[topic])
+        self.assertEqual((config["min"], config["max"], config["mode"]), (1, 100, "slider"))
+        self.configure_illumination("default")
+        self.ctl._discovery()
+        self.assertEqual(dict(self.mqtt.published)[topic], "")
+
+    def test_partial_pair_failure_preserves_both_and_recovers_before_reactivation(self):
+        self.configure_illumination()
+        apply = self.driver.apply_pair
+        def fail(scheme, v2, *, restoring=False):
+            apply(scheme, v2, restoring=restoring)
+            raise TimeoutError("simulated partial write")
+        self.driver.apply_pair = fail
+        self.ctl.handle_command("imou_spotlight/gate/light/set", "ON", self.now)
+        with self.assertLogs("imou-spotlight", level="ERROR"):
+            self.tick()
+        self.assertTrue(self.cam.restore_pending)
+        self.assertEqual(self.saved_camera()["pending_restore"]["Lighting_V2"], LIGHTING_V2)
+        self.driver.apply_pair = apply
+        self.now += 2
+        self.tick()
+        self.assertTrue(self.driver.pairs[-1][2])
+        self.assertIsNone(self.saved_camera()["pending_restore"])
+        self.assertFalse(self.cam.light_on)
+
+    def test_pair_restore_failure_retried_even_if_new_activation_requested(self):
+        self.configure_illumination()
+        self.ctl.handle_command("imou_spotlight/gate/light/set", "ON", self.now)
+        self.tick()
+        apply = self.driver.apply_pair
+        def fail(scheme, v2, *, restoring=False):
+            raise ConnectionError("second restoration write failed")
+        self.driver.apply_pair = fail
+        self.now += 11
+        with self.assertLogs("imou-spotlight", level="ERROR"):
+            self.tick()
+        self.assertTrue(self.cam.restore_pending)
+        self.assertEqual(self.saved_camera()["pending_restore"],
+                         {"LightingScheme": SCHEME, "Lighting_V2": LIGHTING_V2})
+        self.driver.apply_pair = apply
+        self.now += 2
+        self.ctl.handle_command("imou_spotlight/gate/light/set", "ON", self.now)
+        self.tick()
+        self.assertTrue(self.driver.pairs[-1][2])
+        self.assertFalse(self.cam.light_on)
+        self.assertIsNone(self.saved_camera()["pending_restore"])
+
+    def test_pair_crash_recovery_works_even_after_config_mode_changes(self):
+        self.configure_illumination()
+        self.ctl.handle_command("imou_spotlight/gate/light/set", "ON", self.now)
+        self.tick()
+        self.configure_illumination("default")
+        self.ctl.restore_pending()
+        self.assertEqual(self.driver.pairs[-1], (module.to_wire_profiles(SCHEME), LIGHTING_V2, True))
+        self.assertIsNone(self.saved_camera()["pending_restore"])
+
+    def test_invalid_manual_table_is_rejected_before_any_write(self):
+        self.configure_illumination()
+        table = json.loads(json.dumps(LIGHTING_V2))
+        del table[0][0][1]["NearLight"]
+        self.driver.read_lighting_v2 = lambda: table
+        self.ctl.handle_command("imou_spotlight/gate/light/set", "ON", self.now)
+        with self.assertLogs("imou-spotlight", level="ERROR"):
+            self.tick()
+        self.assertEqual(self.driver.pairs, [])
+        self.assertIsNone(self.cam.original)
+
+    def test_real_driver_uses_temporary_rpc_in_correct_order(self):
+        calls = []
+        class Client:
+            def login(self):
+                calls.append("login")
+            def close(self):
+                calls.append("close")
+            def rpc(self, method, params):
+                calls.append((method, params["name"]))
+                return {"result": True}
+        driver = module.DvripSpotlight("example", "admin", "test")
+        driver._client = Client
+        driver.apply_pair(module.white_profiles(SCHEME), LIGHTING_V2)
+        driver.apply_pair(module.to_wire_profiles(SCHEME), LIGHTING_V2, restoring=True)
+        self.assertEqual(calls, [
+            "login", ("configManager.setTemporaryConfig", "Lighting_V2"),
+            ("configManager.setTemporaryConfig", "LightingScheme"), "close",
+            "login", ("configManager.setTemporaryConfig", "LightingScheme"),
+            ("configManager.setTemporaryConfig", "Lighting_V2"), "close",
+        ])
+
+    def test_real_driver_attempts_both_restorations_on_first_failure(self):
+        calls = []
+        class Client:
+            def login(self): pass
+            def close(self): pass
+            def rpc(self, method, params):
+                calls.append(params["name"])
+                return {"result": params["name"] != "LightingScheme"}
+        driver = module.DvripSpotlight("example", "admin", "test")
+        driver._client = Client
+        with self.assertRaises(RuntimeError):
+            driver.apply_pair(module.to_wire_profiles(SCHEME), LIGHTING_V2, restoring=True)
+        self.assertEqual(calls, ["LightingScheme", "Lighting_V2"])
+
+    def test_invalid_illumination_configuration(self):
+        for mode, value in [("bad", 50), ("manual", 0), ("manual", 101), ("manual", True)]:
+            with self.assertRaises(ValueError):
+                self.configure_illumination(mode, value)
 
 if __name__ == "__main__":
     unittest.main()

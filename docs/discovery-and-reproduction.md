@@ -124,6 +124,17 @@ For dynamic zones: `zones: []` means anywhere in the frame, `zones: ["*"]` means
 
 Record: exact model returned by `magicBox.getDeviceType`, product code from the device label (without serial), firmware build, open ports, success/failure of authentication, the result and shape of `LightingScheme`, observed physical response to WhiteMode, physical restoration, and whether turning the session off/rebooting changes that behavior. Label `RPC accepted` separately from `physical change verified`. Do not post passwords, RTSP URLs containing passwords, Wi-Fi credentials, device serials, or original config dumps publicly.
 
+## Follow-up discovery (14 December 2026)
+
+Two cameras responded to real Frigate-triggered illumination, while another
+switched imaging mode without lighting its white LEDs. All reported the same
+IPC-F42FE model and firmware. Max-brightness changes alone did not fix the
+problem; manual WhiteLight mode with NearLight intensity 50, applied before
+WhiteMode, did. The operator confirmed the temporary-only sequence illuminated
+the LEDs and restored the previous state. See [illumination](illumination.md)
+and [protocol notes](dvrip-protocol.md) for the new configuration and remaining
+bridge-level verification.
+
 ## Failure modes and limitations
 
 - It is possible for `setTemporaryConfig` to return `result: true` with **no observed physical effect**; wrong payload layout and ineffective lighting tables were experienced directly.

@@ -2,10 +2,15 @@
 
 **Status (2026-12-05):** A live graceful Docker restart (`docker restart -t 60 imou-spotlight`) during manual white-light illumination on the updated GHCR image **successfully restored the original infrared mode**, as reported by the operator. Manual spotlight control and synthetic Frigate MQTT person events were also tested successfully. A subsequent forced-termination (`SIGKILL`) test on Gate confirmed recovery from persisted state: the replacement process logged `Recovering pending spotlight state: gate`, then `gate spotlight restored`, and reconnected to MQTT; physical LED state during this second test was not independently supplied. Actual camera/broker outages, genuine Frigate person detections, and prolonged power failures remain **unverified on physical cameras**. Offline unit tests cover the corresponding software state transitions.
 
+**14 December follow-up:** the direct temporary manual illumination sequence on
+IPC-F42FE has been physically verified by the operator. New dual-table recovery
+is covered by offline tests; the live restart/SIGKILL tests above refer to the
+older single-table implementation, and must be repeated for manual mode.
+
 ## Design and limits
 
-1. The controller reads the camera's current `LightingScheme` (`configManager.getConfig`).
-2. **Before** writing `WhiteMode`, it stores the original profile as `cameras.<id>.pending_restore` in persistent `/data/state.json` using a write-to-temp, `fsync`, and atomic replace.
+1. The controller reads the camera's current `LightingScheme` (`configManager.getConfig`). For manual or auto illumination overrides it also reads Lighting_V2.
+2. **Before** either temporary write, it stores the original table(s) as `cameras.<id>.pending_restore` in persistent `/data/state.json` using a write-to-temp, `fsync`, and atomic replace. A dual-table snapshot remains pending until BOTH restoration commands succeed. Legacy single-table snapshots still load. Do not downgrade while a pair is pending. See [illumination configuration](illumination.md).
 3. While running, the controller restores after a manual duration, the last tracked person plus an off-delay, or the maximum activation time.
 4. On `SIGTERM`, it attempts to restore every camera with a pending snapshot. Use a Docker/Compose shutdown grace period of **60 seconds** for multiple cameras.
 5. After a sudden termination, the new process attempts saved restorations **before** accepting MQTT commands. If restoration fails, the snapshot stays on disk and the service retries every `retry_seconds` (default: 10 s).

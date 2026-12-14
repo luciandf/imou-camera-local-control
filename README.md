@@ -6,6 +6,17 @@ An **external, cloud-free MQTT/DVRIP service** that controls white spotlights on
 
 > **Project status (December 2026):** The white-light DVRIP command was physically verified on an **Imou IPC-F42FE**, and a locally deployed controller has successfully handled **manual Home Assistant activation and synthetic Frigate MQTT person events**. Live tests on the updated GHCR image have verified restoration following a graceful Docker restart (`SIGTERM`) and restart recovery after forced termination (`SIGKILL`), with MQTT reconnection in both cases. Camera/broker outages, power failures, and genuine Frigate person detections remain to be tested end to end. Protocol compatibility with other camera models and firmware is unverified. This is a community integration, **not an official Frigate, Imou, or Home Assistant project**.
 
+## Optional manual spotlight intensity
+
+For cameras that switch to WhiteMode without illuminating their white LEDs,
+set `"illumination": {"mode": "manual", "brightness": 50}` in that camera's
+private configuration. A Home Assistant MQTT brightness slider then appears
+for that camera. The default mode retains existing single-table behavior.
+Both lighting tables are saved before any override and restored afterward.
+See [illumination options and validation](docs/illumination.md). The direct
+manual temporary override has been physically verified on IPC-F42FE; the new
+integrated path needs live activation and recovery testing.
+
 ## Architecture
 
 ```text
@@ -93,7 +104,7 @@ Only perform this on a trusted broker: other consumers of `frigate/events` may r
 
 ## Reliability and restoration
 
-**Important: the controller is recoverable, not guaranteed fail-safe.** Before requesting `WhiteMode`, it atomically saves the original lighting scheme under persistent `/data/state.json`. Normal `SIGTERM` tries to restore; after a crash or network interruption a restarted controller reads that state and retries restoration. `stop_grace_period: 60s` is included in the Docker deployment templates. Timed restoration continues locally during a broker outage while the controller is running.
+**Important: the controller is recoverable, not guaranteed fail-safe.** Before requesting `WhiteMode`, it atomically saves the original lighting scheme (and Lighting_V2 when using manual/auto illumination overrides) under persistent `/data/state.json`. Normal `SIGTERM` tries to restore; after a crash or network interruption a restarted controller reads that state and retries restoration. `stop_grace_period: 60s` is included in the Docker deployment templates. Timed restoration continues locally during a broker outage while the controller is running.
 
 No software process can restore a camera while the service is powered off or the camera cannot be reached. A lost or corrupted state volume also removes recovery information. The Home Assistant problem diagnostic `Restoration pending` becomes ON for **failed/interrupted operations needing recovery**, not during ordinary timed illumination. It does not prove the LED's physical state.
 
@@ -105,7 +116,7 @@ No software process can restore a camera while the service is powered off or the
 python -m unittest discover -s tests -v
 ```
 
-The **18 offline unit tests** cover payload structure, manual and automatic timing, zones, maximum activation, snapshot persistence, restart recovery, restoration retries when a camera is unavailable, MQTT-disconnect timeout behavior, and diagnostic discovery. They mock DVRIP and MQTT; they **do not** validate actual container signals, physical LED state after a power failure, or reconnect behavior on real cameras.
+The **33 offline unit tests** cover payload structure, manual and automatic timing, zones, maximum activation, snapshot persistence, restart recovery, restoration retries when a camera is unavailable, MQTT-disconnect timeout behavior, and diagnostic discovery. They mock DVRIP and MQTT; they **do not** validate actual container signals, physical LED state after a power failure, or reconnect behavior on real cameras.
 
 ## GitHub Actions and Portainer Git deployment
 
