@@ -346,7 +346,7 @@ class SpotlightTests(unittest.TestCase):
 
     def test_discovery_includes_restoration_diagnostic(self):
         self.ctl._discovery()
-        configs = {topic: json.loads(value) for topic, value in self.mqtt.published}
+        configs = {topic: json.loads(value) for topic, value in self.mqtt.published if value}
         key = "homeassistant/binary_sensor/imou_spotlight_gate_restore_pending/config"
         self.assertEqual(configs[key]["device_class"], "problem")
         self.assertEqual(configs[key]["state_topic"], "imou_spotlight/gate/restore_pending/state")
